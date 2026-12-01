@@ -1,0 +1,193 @@
+/* Spiral - in-kernel self-test suite */
+#include "shell.h"
+#include "proc.h"
+#include "fs.h"
+#include "compat.h"
+
+static int pass_count, fail_count;
+
+static void check(bool ok, const char *name, const char *detail) {
+    if (ok) {
+        pass_count++;
+        kprintf("\033[32m  PASS \033[0m %-38s %s\n", name, detail ? detail : "");
+    } else {
+        fail_count++;
+        kprintf("\033[1;31m  FAIL \033[0m %-38s %s\n", name, detail ? detail : "");
+    }
+}
+
+static int capture(const char *cmd, char *buf, size_t cap) {
+    pipe_t *pipe = pipe_new(131072);
+    if (!pipe) { buf[0] = 0; return -1; }
+    stream_t *out = stream_for_pipe(pipe);
+    if (!out) { pipe_free(pipe); buf[0] = 0; return -1; }
+    int status = shell_exec_line(cmd, stream_null(), out, out);
+    size_t n = pipe_len(pipe);
+    if (n >= cap) n = cap - 1;
+    pipe_read(pipe, buf, n);
+    buf[n] = 0;
+    kfree(out);
+    pipe_free(pipe);
+    return status;
+}
+
+static bool has(const char *hay, const char *needle) {
+    return strstr(hay, needle) != NULL;
+}
+
+static void test_heap(void) {
+    void *blocks[32];
+    bool ok = true;
+    for (int i = 0; i < 32; i++) {
+        size_t size = 16 + (size_t)i * 37;
+        blocks[i] = kmalloc(size);
+        if (!blocks[i]) { ok = false; break; }
+        memset(blocks[i], 0xA0 + i, size);
+    }
+    for (int i = 0; i < 32; i += 2) { kfree(blocks[i]); blocks[i] = NULL; }
+    void *more[16];
+    for (int i = 0; i < 16; i++) more[i] = kmalloc(128);
+    for (int i = 1; i < 32; i += 2) {
+        unsigned char *b = blocks[i];
+        size_t size = 16 + (size_t)i * 37;
+        for (size_t k = 0; k < size && ok; k++) if (b[k] != (unsigned char)(0xA0 + i)) ok = false;
+        kfree(blocks[i]);
+    }
+    for (int i = 0; i < 16; i++) kfree(more[i]);
+    check(ok && heap_selfcheck() == 0, "kernel heap integrity", "48 allocs, split + coalesce");
+}
+
+static void test_frames(void) {
+    void *pages[32];
+    bool ok = true;
+    for (int i = 0; i < 32; i++) {
+        pages[i] = page_alloc();
+        if (!pages[i]) { ok = false; break; }
+        for (int k = 0; k < 16; k++) if (((uint8_t *)pages[i])[k * 256] != 0) ok = false;
+    }
+    for (int i = 0; i < 32; i++) if (pages[i]) page_free(pages[i]);
+    uint64_t used, total;
+    page_stats(&used, &total);
+    check(ok, "page allocator", "zeroed frames, alloc/free cycle");
+}
+
+int selftest_run(bool verbose) {
+    pass_count = fail_count = 0;
+    char out[8192];
+
+    kprintf("\n\033[1m=============== SPIRAL SELF-TEST ===============\033[0m\n");
+
+    test_heap();
+    test_frames();
+
+    fs_node *motd = fs_lookup("/etc/motd");
+    check(motd && motd->size > 0, "initrd unpacked into ramfs",
+          motd ? "/etc/motd present" : "/etc/motd missing");
+
+    int st = capture("echo spiral-shell-ok", out, sizeof out);
+    check(st == 0 && has(out, "spiral-shell-ok"), "shell: echo", "builtin + exit status");
+
+    st = capture("echo alpha beta gamma | wc -w", out, sizeof out);
+    check(st == 0 && has(out, "3"), "shell: pipeline", "echo | wc -w == 3");
+
+    capture("echo persisted-value > /tmp/redir.txt", out, sizeof out);
+    capture("cat /tmp/redir.txt", out, sizeof out);
+    check(has(out, "persisted-value"), "shell: redirection", "> /tmp/redir.txt then cat");
+
+    st = capture("wc -c < /bin/hello", out, sizeof out);
+    check(st == 0 && has(out, "19648"), "shell: input redirection", "wc -c < /bin/hello");
+
+    st = capture("false; echo st=$?", out, sizeof out);
+    check(st == 0 && has(out, "st=1"), "shell: $? inside a list", "false; echo $?");
+
+    capture("echo one > /tmp/app.txt; echo two >> /tmp/app.txt", out, sizeof out);
+    capture("cat /tmp/app.txt", out, sizeof out);
+    check(has(out, "one") && has(out, "two"), "shell: append redirection", ">> appends");
+
+    capture("echo keep > /tmp/touch.txt; touch /tmp/touch.txt", out, sizeof out);
+    capture("wc -c /tmp/touch.txt", out, sizeof out);
+    check(has(out, "5"), "shell: touch preserves data", "touch does not truncate");
+
+    capture("echo hello > /tmp/same.txt", out, sizeof out);
+    st = capture("cp /tmp/same.txt /tmp/same.txt", out, sizeof out);
+    capture("wc -c /tmp/same.txt", out, sizeof out);
+    check(st == 1 && has(out, "6"), "shell: cp onto itself is refused", "cp f f");
+
+    st = capture("mv /tmp/same.txt /tmp/same.txt", out, sizeof out);
+    capture("wc -c /tmp/same.txt", out, sizeof out);
+    check(st == 1 && has(out, "6"), "shell: mv onto itself is refused", "mv f f");
+
+    capture("echo l1 > /tmp/three.txt; echo l2 >> /tmp/three.txt; echo l3 >> /tmp/three.txt", out, sizeof out);
+    st = capture("tail -n 2 /tmp/three.txt", out, sizeof out);
+    check(st == 0 && has(out, "l2") && has(out, "l3") && !has(out, "l1"),
+          "shell: tail -n 2", "tail last two lines");
+
+    st = capture("tail -n 0 /tmp/three.txt", out, sizeof out);
+    check(st == 0 && out[0] == 0, "shell: tail -n 0 is empty", "tail -n 0");
+
+    capture("touch /tmp/empty.txt", out, sizeof out);
+    st = capture("tail -n 0 /tmp/empty.txt", out, sizeof out);
+    check(st == 0 && out[0] == 0, "shell: tail of an empty file", "tail -n 0 empty");
+
+    st = capture("echo /bin/hel*", out, sizeof out);
+    check(st == 0 && has(out, "/bin/hello"), "shell: globbing", "/bin/hel* expands");
+
+    st = capture("true && echo and-ok", out, sizeof out);
+    check(st == 0 && has(out, "and-ok"), "shell: && list", "true && echo");
+
+    st = capture("false || echo or-ok", out, sizeof out);
+    check(st == 0 && has(out, "or-ok"), "shell: || list", "false || echo");
+
+    st = capture("echo $USER", out, sizeof out);
+    check(st == 0 && has(out, "root"), "shell: variables", "$USER expands");
+
+    st = capture("run /bin/hello", out, sizeof out);
+    check(st == 0 && has(out, "Linux ELF64"), "personality: linux ELF64",
+          "ring-3 static ELF, syscall ABI");
+
+    st = capture("run /bin/fault", out, sizeof out);
+    check(st == 139, "fault isolation", "SIGSEGV caught, shell survives");
+
+    st = capture("run /bin/hello.exe", out, sizeof out);
+    if (fs_lookup("/bin/hello.exe"))
+        check(st == 0 && has(out, "Windows PE32+"), "personality: windows PE32+",
+              "imports bound to Win32 shim");
+    else
+        check(false, "personality: windows PE32+", "payload missing");
+
+    st = capture("run /bin/hello.macho", out, sizeof out);
+    if (fs_lookup("/bin/hello.macho"))
+        check(st == 0 && has(out, "Mach-O"), "personality: darwin Mach-O",
+              "BSD syscall subset");
+    else
+        check(false, "personality: darwin Mach-O", "payload missing");
+
+    st = capture("run /apps/hello.apk", out, sizeof out);
+    if (fs_lookup("/apps/hello.apk"))
+        check(st == 0 && has(out, "Android"), "personality: android DEX",
+              "Dalvik bytecode in the DEX VM");
+    else
+        check(false, "personality: android DEX", "payload missing");
+
+    st = capture("file /bin/hello", out, sizeof out);
+    check(st == 0 && has(out, "ELF") && has(out, "linux-elf"),
+          "binary identification", "ELF magic + runner");
+
+    st = capture("compat", out, sizeof out);
+    check(st == 0 && has(out, "COMPATIBILITY LAYER"), "compatibility matrix", "platform matrix");
+
+    st = capture("help", out, sizeof out);
+    check(st == 0 && has(out, "compat") && has(out, "selftest"), "shell help index", "builtin table");
+
+    check(heap_selfcheck() == 0, "heap consistent after suite", "no leaks in block list");
+
+    kprintf("\033[1m------------------------------------------------\033[0m\n");
+    kprintf("  heap: %s   syscall ABI: linux+darwin+win32   personas: 4\n", verbose ? "checked" : "checked");
+
+    if (fail_count == 0)
+        kprintf("\033[1;32mSELFTEST: PASS %d/%d\033[0m\n", pass_count, pass_count);
+    else
+        kprintf("\033[1;31mSELFTEST: FAIL %d/%d\033[0m\n", fail_count, pass_count + fail_count);
+
+    return fail_count ? 1 : 0;
+}

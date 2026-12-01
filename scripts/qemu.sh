@@ -1,0 +1,30 @@
+#!/bin/sh
+# Run QEMU from the workspace-local toolchain, with the BIOS files QEMU needs.
+set -e
+
+QEMU_HOME=${QEMU_HOME:-$HOME/opt/qemu}
+QEMU=$QEMU_HOME/usr/bin/qemu-system-x86_64
+if [ ! -x "$QEMU" ]; then
+    echo "qemu-system-x86_64 not found at $QEMU" >&2
+    echo "install it with: scripts/setup-qemu.sh" >&2
+    exit 127
+fi
+
+export LD_LIBRARY_PATH="$QEMU_HOME/usr/lib/x86_64-linux-gnu:$QEMU_HOME/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QEMU_MODULE_DIR="$QEMU_HOME/usr/lib/x86_64-linux-gnu/qemu"
+
+BIOS=$QEMU_HOME/bios
+mkdir -p "$BIOS"
+for d in "$QEMU_HOME/usr/share/qemu" "$QEMU_HOME/usr/share/seabios" "$QEMU_HOME/usr/lib/ipxe/qemu"; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*.bin "$d"/*.rom; do
+        [ -e "$f" ] || continue
+        cp -n "$f" "$BIOS/" 2>/dev/null || true
+    done
+done
+if [ ! -f "$BIOS/bios-256k.bin" ]; then
+    echo "missing BIOS images under $BIOS" >&2
+    exit 127
+fi
+
+exec "$QEMU" -L "$BIOS" "$@"

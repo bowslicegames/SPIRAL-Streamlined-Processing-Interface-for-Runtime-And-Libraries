@@ -1,0 +1,256 @@
+/* Spiral interrupt entry stubs and ring-3 entry.
+ *
+ * Every stub normalises the stack to:
+ *      [vector][error] [15 saved GPRs] [rip][cs][rflags][rsp][ss]
+ * which is the regs_t layout the C dispatcher expects.
+ */
+
+.section .text
+.code64
+
+.macro ISR_NOERR num
+.global isr_\num
+isr_\num:
+    pushq $0
+    pushq $\num
+    jmp isr_common
+.endm
+
+.macro ISR_ERR num
+.global isr_\num
+isr_\num:
+    pushq $\num
+    jmp isr_common
+.endm
+
+/* Vectors without a CPU-pushed error code. */
+ISR_NOERR 0
+ISR_NOERR 1
+ISR_NOERR 2
+ISR_NOERR 3
+ISR_NOERR 4
+ISR_NOERR 5
+ISR_NOERR 6
+ISR_NOERR 7
+ISR_ERR   8
+ISR_NOERR 9
+ISR_ERR   10
+ISR_ERR   11
+ISR_ERR   12
+ISR_ERR   13
+ISR_ERR   14
+ISR_NOERR 15
+ISR_NOERR 16
+ISR_ERR   17
+ISR_NOERR 18
+ISR_NOERR 19
+ISR_NOERR 20
+ISR_ERR   21
+ISR_NOERR 22
+ISR_NOERR 23
+ISR_NOERR 24
+ISR_NOERR 25
+ISR_NOERR 26
+ISR_NOERR 27
+ISR_NOERR 28
+ISR_ERR   29
+ISR_ERR   30
+ISR_NOERR 31
+
+/* PIC vectors */
+ISR_NOERR 32
+ISR_NOERR 33
+ISR_NOERR 34
+ISR_NOERR 35
+ISR_NOERR 36
+ISR_NOERR 37
+ISR_NOERR 38
+ISR_NOERR 39
+ISR_NOERR 40
+ISR_NOERR 41
+ISR_NOERR 42
+ISR_NOERR 43
+ISR_NOERR 44
+ISR_NOERR 45
+ISR_NOERR 46
+ISR_NOERR 47
+
+/* int 0x80 syscall gate */
+ISR_NOERR 128
+
+isr_common:
+    cld
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    movq %rsp, %rdi
+    call isr_dispatch
+
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    addq $16, %rsp
+    iretq
+
+/* ------------------------------------------------------------- ring 3 */
+/* void arch_enter_user(uint64_t entry, uint64_t user_rsp, uint64_t kernel_rsp) */
+.global arch_enter_user
+arch_enter_user:
+    cli
+    movq %rdx, %rsp          /* own stack: never clobber the caller's frame */
+    movw $0x1b, %ax          /* user data selector (RPL 3) */
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+
+    pushq $0x1b              /* ss     */
+    pushq %rsi               /* rsp    */
+    pushq $0x202             /* rflags (IF set) */
+    pushq $0x23              /* cs (RPL 3) */
+    pushq %rdi               /* rip    */
+
+    xorl %eax, %eax
+    xorl %ebx, %ebx
+    xorl %ecx, %ecx
+    xorl %edx, %edx
+    xorl %esi, %esi
+    xorl %edi, %edi
+    xorl %ebp, %ebp
+    xorl %r8d, %r8d
+    xorl %r9d, %r9d
+    xorl %r10d, %r10d
+    xorl %r11d, %r11d
+    xorl %r12d, %r12d
+    xorl %r13d, %r13d
+    xorl %r14d, %r14d
+    xorl %r15d, %r15d
+    iretq
+
+/* --------------------------------------------------------- stub table */
+.section .rodata
+.align 8
+.global isr_stub_table
+isr_stub_table:
+    .quad isr_0,  isr_1,  isr_2,  isr_3,  isr_4,  isr_5,  isr_6,  isr_7
+    .quad isr_8,  isr_9,  isr_10, isr_11, isr_12, isr_13, isr_14, isr_15
+    .quad isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23
+    .quad isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31
+    .quad isr_32, isr_33, isr_34, isr_35, isr_36, isr_37, isr_38, isr_39
+    .quad isr_40, isr_41, isr_42, isr_43, isr_44, isr_45, isr_46, isr_47
+    .quad isr_128
+
+
+/* ------------------------------------------------------ SYSCALL instruction */
+.global syscall_entry
+syscall_entry:
+    movq %rsp, saved_user_rsp(%rip)
+    leaq syscall_stack_top(%rip), %rsp
+
+    pushq %rax            /* syscall number / return value */
+    pushq %rcx            /* user rip */
+    pushq %r11            /* user rflags */
+    pushq %rdi
+    pushq %rsi
+    pushq %rdx
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    movq %rsp, %rdi
+    movq saved_user_rsp(%rip), %rsi
+    cld
+    call syscall_dispatch_frame
+
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdx
+    popq %rsi
+    popq %rdi
+    popq %r11
+    popq %rcx
+    popq %rax
+    movq saved_user_rsp(%rip), %rsp
+    sysretq
+
+/* ------------------------------------------------------- kernel context */
+/* int cpu_saveland(kernel_ctx_t *ctx) */
+.global cpu_saveland
+cpu_saveland:
+    movq (%rsp), %rax        /* resume RIP, kept in the context itself so a */
+    movq %rax, 56(%rdi)      /* later call push cannot clobber it           */
+    leaq 8(%rsp), %rax       /* stack as it is right after ret              */
+    movq %rax, 0(%rdi)
+    movq %rbx, 8(%rdi)
+    movq %rbp, 16(%rdi)
+    movq %r12, 24(%rdi)
+    movq %r13, 32(%rdi)
+    movq %r14, 40(%rdi)
+    movq %r15, 48(%rdi)
+    xorl %eax, %eax
+    ret
+
+/* void cpu_longland(kernel_ctx_t *ctx) */
+.global cpu_longland
+cpu_longland:
+    movq 56(%rdi), %rcx
+    movq 0(%rdi), %rsp
+    movq 8(%rdi), %rbx
+    movq 16(%rdi), %rbp
+    movq 24(%rdi), %r12
+    movq 32(%rdi), %r13
+    movq 40(%rdi), %r14
+    movq 48(%rdi), %r15
+    movl $1, %eax
+    jmp *%rcx
+
+.section .bss
+.align 16
+syscall_stack_bottom:
+    .skip 16384
+.global syscall_stack_top
+syscall_stack_top:
+    .skip 16
+.global saved_user_rsp
+saved_user_rsp:
+    .skip 8
+
+.section .note.GNU-stack,"",@progbits

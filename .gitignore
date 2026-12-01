@@ -1,0 +1,6 @@
+build/
+build-test/
+*.o
+*.bin
+__pycache__/
+*.pyc

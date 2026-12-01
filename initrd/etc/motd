@@ -1,0 +1,14 @@
+Welcome to Spiral OS 0.1.0 (x86_64).
+
+Spiral OS is a compatibility-first operating system: one small 64-bit kernel,
+one native shell, and a set of personality layers that run foreign binaries in
+ring 3 instead of reimplementing their whole world in a compatibility runtime.
+
+  /bin/hello         a genuine static Linux ELF64 (raw syscalls, no libc)
+  /bin/hello.exe     a real PE32+ image importing kernel32 functions
+  /bin/hello.macho   a real Mach-O 64 image using Darwin BSD syscalls
+  /apps/hello.apk    an Android package whose DEX bytecode runs in the DEX VM
+
+Try:  compat      - platform support matrix
+      file /bin/* - identify binary formats
+      help        - shell builtins

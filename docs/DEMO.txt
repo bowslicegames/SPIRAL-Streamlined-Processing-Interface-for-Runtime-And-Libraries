@@ -1,0 +1,90 @@
+ ____        _           _    ___  ____
+/ ___| _ __ (_)_ __ __ _| |  / _ \/ ___|
+\___ \| '_ \| | '__/ _` | | | | | \___ \
+ ___) | |_) | | | | (_| | | | |_| |___) |
+|____/| .__/|_|_|  \__,_|_|  \___/|____/
+      |_|
+  Spiral OS 0.1.0  -  x86_64  -  a compatibility-first operating system
+
+[ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
+[ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
+[ ok ] cpu: QEMU Virtual CPU version 2.5+
+[ ok ] heap 4095 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 51200 bytes -> ramfs, 6 files
+[ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
+[ ok ] conch shell ready, boot complete at 3 ms
+
+conch 0.1.0 - type help for builtins, compat for the compatibility matrix
+
+conch:/ uname -a
+Spiral spiral 0.1.0 x86_64 multiboot1/long-mode conch
+conch:/ uname -s
+Spiral
+conch:/ version
+Spiral OS 0.1.0 (x86_64) built Dec  1 2026 10:36:19
+conch shell, multiboot1 stage-1, 64-bit kernel, personality layer
+conch:/ cat < /etc/motd | head -n 3
+Welcome to Spiral OS 0.1.0 (x86_64).
+
+Spiral OS is a compatibility-first operating system: one small 64-bit kernel,
+conch:/ false; echo status=$?
+status=1
+conch:/ echo one > /tmp/demo.txt; echo two >> /tmp/demo.txt; cat /tmp/demo.txt
+one
+two
+conch:/ tail -n 2 /etc/motd
+      file /bin/* - identify binary formats
+      help        - shell builtins
+conch:/ grep -c Spiral /etc/motd /tmp/demo.txt
+/etc/motd:2
+/tmp/demo.txt:0
+conch:/ ls -l /bin/hello /etc/motd
+-rwxr-xr-x   19648 hello
+-rw-r--r--     690 motd
+conch:/ run /bin/hello
+hello from a real Linux ELF64 binary
+  pid=100 uid=0 argc=1
+  argv[0]=/bin/hello
+  brk() = 0x0000000000403000
+  mmap(4 KiB) = 0x0000000050000000 (writable)
+  syscall ABI: int 0x80 and syscall both dispatch here
+conch:/ run /bin/hello.exe
+hello from a Windows PE32+ binary (imports bound by Spiral)
+conch:/ run /bin/hello.macho
+hello from a Mach-O x86_64 binary (BSD syscalls, no dyld)
+conch:/ run /apps/hello.apk
+  android dex 035: 15 strings, 3 methods, 1 class
+hello from Android Dalvik bytecode (DEX VM)
+15
+1+2+3+4+5 =
+conch:/ run /bin/fault; echo status=$?
+fault test: writing to address 0x0 ...
+
+  [linux] pid 104 (fault) killed: segmentation fault at rip=000000000040102c (bad user access)
+          faulting address: 0000000000000000
+status=139
+conch:/ compat
+
+  SPIRAL COMPATIBILITY LAYER
+  ---------------------------------------------------------------------------
+  platform            format          runner           status
+  ---------------------------------------------------------------------------
+  Linux               ELF64 x86_64    linux-elf        native ring-3, syscall ABI
+  Android             APK / DEX       android-dex      Dalvik VM subset
+  Windows             PE32+ x86_64    windows-pe       Win32 API subset, ring-3
+  macOS / iOS         Mach-O 64       darwin-macho     BSD syscall subset
+  Samsung (Tizen)     TPK / WGT       tizen-container  package inspection
+  Debian/Ubuntu       .deb            package          ar archive inspection
+  Fedora/RHEL/SUSE    .rpm            package          header inspection
+  ---------------------------------------------------------------------------
+  All foreign code runs with U/S pages in ring 3; kernel pages are never
+  mapped user-accessible, and every process gets a fresh address space.
+
+conch:/ bench
+  kmalloc+kfree pair : 356 cycles
+  exec /bin/hello    : 4231905 cycles (exit 0)
+  ticks since boot   : 8851 ms
+conch:/ mem
+  kernel heap : 62 KiB used, 190 KiB peak, 4032 KiB free
+  user frames : 0 of 2048 in use, 8192 KiB free
+  heap check  : ok

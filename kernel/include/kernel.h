@@ -1,0 +1,221 @@
+/* Spiral kernel - core definitions */
+#ifndef SPIRAL_KERNEL_H
+#define SPIRAL_KERNEL_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdarg.h>
+#include <stdbool.h>
+
+typedef long ssize_t;
+typedef long off_t;
+
+#define SPIRAL_NAME    "Spiral OS"
+#define SPIRAL_SYSNAME "Spiral"
+#define SPIRAL_VERSION "0.1.0"
+#define SPIRAL_ARCH    "x86_64"
+
+#define PAGE_SIZE 4096ULL
+#define KB(x) ((uint64_t)(x) * 1024ULL)
+#define MB(x) ((uint64_t)(x) * 1024ULL * 1024ULL)
+
+#define UNUSED(x) ((void)(x))
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+#define ALIGN_UP(n, a) (((n) + (a) - 1) & ~((uint64_t)(a) - 1))
+#define ALIGN_DOWN(n, a) ((n) & ~((uint64_t)(a) - 1))
+
+#define ENOSYS   38
+#define ENOENT    2
+#define EINVAL   22
+#define ENOMEM   12
+#define EFAULT   14
+#define EBADF     9
+#define EIO       5
+#define ENOTDIR  20
+#define EISDIR   21
+#define EEXIST   17
+#define EACCES   13
+#define ENOTTY   25
+#define ERANGE   34
+#define EPIPE    32
+#define ECHILD   10
+#define ESPIPE   29
+#define EMFILE   24
+#define ENAMETOOLONG 36
+#define ENOEXEC_UNKNOWN 1000
+
+/* ---------------------------------------------------------------- string */
+void  *memset(void *dst, int c, size_t n);
+void  *memcpy(void *dst, const void *src, size_t n);
+void  *memmove(void *dst, const void *src, size_t n);
+int    memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+size_t strnlen(const char *s, size_t max);
+int    strcmp(const char *a, const char *b);
+int    strncmp(const char *a, const char *b, size_t n);
+char  *strcpy(char *dst, const char *src);
+char  *strncpy(char *dst, const char *src, size_t n);
+char  *strcat(char *dst, const char *src);
+char  *strncat(char *dst, const char *src, size_t n);
+char  *strchr(const char *s, int c);
+char  *strrchr(const char *s, int c);
+char  *strstr(const char *hay, const char *needle);
+char  *strdup(const char *s);
+char  *strndup(const char *s, size_t n);
+long   strtol(const char *s, char **end, int base);
+unsigned long strtoul(const char *s, char **end, int base);
+int    isdigit(int c);
+int    isalpha(int c);
+int    isalnum(int c);
+int    isspace(int c);
+int    toupper(int c);
+int    tolower(int c);
+
+int  kvsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
+int  ksnprintf(char *buf, size_t cap, const char *fmt, ...);
+int  kprintf(const char *fmt, ...);
+void kpanic(const char *fmt, ...) __attribute__((noreturn));
+
+/* --------------------------------------------------------------- console */
+void console_init(void);
+void console_putc(char c);
+void console_write(const char *s, size_t n);
+void console_puts(const char *s);
+void console_clear(void);
+void console_set_color(bool enabled);
+void serial_init(void);
+void serial_putc(char c);
+bool serial_rx_ready(void);
+int  serial_getc(void);
+
+/* ------------------------------------------------------------------- cpu */
+static inline void outb(uint16_t port, uint8_t val) {
+    __asm__ volatile("outb %0, %1" ::"a"(val), "Nd"(port));
+}
+static inline uint8_t inb(uint16_t port) {
+    uint8_t r;
+    __asm__ volatile("inb %1, %0" : "=a"(r) : "Nd"(port));
+    return r;
+}
+static inline void outw(uint16_t port, uint16_t val) {
+    __asm__ volatile("outw %0, %1" ::"a"(val), "Nd"(port));
+}
+static inline uint16_t inw(uint16_t port) {
+    uint16_t r;
+    __asm__ volatile("inw %1, %0" : "=a"(r) : "Nd"(port));
+    return r;
+}
+static inline void outl(uint16_t port, uint32_t val) {
+    __asm__ volatile("outl %0, %1" ::"a"(val), "Nd"(port));
+}
+static inline void io_wait(void) { outb(0x80, 0); }
+static inline void cpu_cli(void) { __asm__ volatile("cli" ::: "memory"); }
+static inline void cpu_sti(void) { __asm__ volatile("sti" ::: "memory"); }
+static inline void cpu_hlt(void) { __asm__ volatile("hlt" ::: "memory"); }
+static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
+static inline uint64_t cpu_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+static inline uint64_t cpu_flags(void) {
+    uint64_t f;
+    __asm__ volatile("pushfq; popq %0" : "=r"(f));
+    return f;
+}
+static inline uint64_t rdmsr(uint32_t msr) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | lo;
+}
+static inline void wrmsr(uint32_t msr, uint64_t val) {
+    __asm__ volatile("wrmsr" ::"c"(msr), "a"((uint32_t)val), "d"((uint32_t)(val >> 32)));
+}
+
+/* ------------------------------------------------------------- interrupts */
+typedef struct {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t vector, err;
+    uint64_t rip, cs, rflags, rsp, ss;
+} regs_t;
+
+void arch_init(void);
+void arch_halt_forever(void) __attribute__((noreturn));
+void gdt_init(void);
+void idt_init(void);
+void pic_init(void);
+void pic_eoi(int irq);
+void pit_init(uint32_t hz);
+uint64_t arch_ticks_ms(void);
+uint64_t arch_ticks_hz(void);
+void arch_sleep_ms(uint64_t ms);
+void arch_set_kernel_stack(uint64_t top);
+void arch_reboot(void);
+void arch_poweroff(void) __attribute__((noreturn));
+void arch_exit_qemu(int code) __attribute__((noreturn));
+void arch_enter_user(uint64_t entry, uint64_t user_rsp, uint64_t kernel_rsp) __attribute__((noreturn));
+uint64_t arch_read_cr3(void);
+uint64_t arch_user_stack_top(void);
+const char *cpu_brand(void);
+
+/* Weak hooks implemented by later subsystems. */
+long syscall_exec(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                  uint64_t a3, uint64_t a4, uint64_t a5);
+void proc_user_fault(regs_t *r);
+void proc_user_kill(regs_t *r);
+void input_poll_serial(void);
+
+/* --------------------------------------------------------------- memory */
+void  mm_init(void);
+void *kmalloc(size_t size);
+void *kzalloc(size_t size);
+void *krealloc(void *ptr, size_t size);
+void  kfree(void *ptr);
+void  heap_stats(uint64_t *used, uint64_t *peak, uint64_t *free_bytes);
+int   heap_selfcheck(void);
+
+void *page_alloc(void);          /* zeroed 4 KiB frame, NULL on exhaustion */
+void  page_free(void *page);
+void  page_stats(uint64_t *used, uint64_t *total);
+
+/* ---------------------------------------------------------------- input */
+typedef enum {
+    IN_NONE = 0,
+    IN_CHAR,
+    IN_ENTER,
+    IN_BACKSPACE,
+    IN_TAB,
+    IN_UP,
+    IN_DOWN,
+    IN_LEFT,
+    IN_RIGHT,
+    IN_HOME,
+    IN_END,
+    IN_DELETE,
+    IN_CTRL_A,
+    IN_CTRL_C,
+    IN_CTRL_D,
+    IN_CTRL_E,
+    IN_CTRL_K,
+    IN_CTRL_L,
+    IN_CTRL_U,
+    IN_CTRL_W,
+    IN_EOF,
+} in_event_type;
+
+typedef struct {
+    int type;
+    char ch;
+} in_event;
+
+void input_init(void);
+void input_push_char(char c);
+void input_push_event(int type, char ch);
+bool input_has_event(void);
+in_event input_get(void);
+void keyboard_irq(void);
+bool input_ctrl_c_pending(void);
+void input_clear_ctrl_c(void);
+
+#endif /* SPIRAL_KERNEL_H */
