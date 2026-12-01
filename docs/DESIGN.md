@@ -13,8 +13,9 @@ These are properties of the system as built, not aspirations:
 
 | Property | Spiral | A mainstream system |
 |---|---|---|
-| Boot to a usable shell | **3–5 ms** in QEMU (measured, `boot complete at N ms`) | seconds |
-| Whole OS image | **157,000 bytes** | gigabytes |
+| Boot to a usable shell | **2–5 ms** in QEMU (measured, `boot complete at N ms`) | seconds |
+| Whole OS image | **193,956 bytes** | gigabytes |
+| Restart a subsystem | **17 µs – 7.5 ms** per section, in place, without a reboot | reboot required |
 | Source to read | ~7k lines of C/asm in a small tree | millions of lines |
 | Foreign binaries in one box | ELF64, PE32+, Mach-O, DEX in one kernel | one ABI family each |
 | Compatibility model | ABI **personality** per process, not a second kernel | compatibility layers bolted on |
@@ -36,8 +37,9 @@ Windows, Linux and macOS each contain decades of work that this project does not
 replicate:
 
 * **Drivers.** Spiral supports what QEMU exposes on x86_64 with the BIOS: VGA
-  text, serial, PS/2 keyboard, PIT, PIC. There is no AHCI/NVMe, USB, GPU, Wi-Fi,
-  Ethernet, audio, ACPI power management or SMP bring-up.
+  text, serial, PS/2 keyboard and mouse, a linear framebuffer through Bochs
+  VBE, a COM2 touch digitizer, PIT, PIC. There is no AHCI/NVMe, USB, GPU,
+  Wi-Fi, Ethernet, audio, ACPI power management or SMP bring-up.
 * **Ecosystems.** No browsers, office suites, games, container runtimes, package
   managers or app stores. The shell runs four demo payloads and its own builtins.
 * **Security.** There is no user model, no capabilities, no ASLR/KASLR, no W^X
@@ -105,6 +107,38 @@ stack so the saved frame cannot be clobbered.
 * **Win:** extremely small, deterministic, no scheduler to get wrong.
 * **Cost:** no concurrency. `fork`, threads and background jobs are out of scope
   until a real scheduler exists.
+
+### Soft reboot: restart the section, not the machine
+
+The brief asked for restarts that do not disrupt work in progress. Resetting
+or rebooting the machine is the wrong tool: it throws away every other
+subsystem's state. Spiral instead splits itself into seven restartable
+sections, each with a `start()` function that is also the boot path, and
+restarts one section by quiescing it and replaying that function. The timer,
+the interrupt controllers and the compositor keep running; the rolling restart
+even keeps painting and scanning input between sections.
+
+* **Win:** a subsystem comes back without losing the session, and there is
+  exactly one start path to test — the one the boot already used.
+* **Cost:** the sections share one address space and one kernel stack, so a
+  restart cannot be preempted and `core` (paging, heap, PIC/PIT) has no
+  restart path at all. The registry states that instead of pretending.
+
+### A desktop that draws when nothing changes
+
+The compositor writes straight into the framebuffer, with no back buffer and
+no timer-driven repaint: every change marks dirty rectangles (a window, the
+pointer, the panel clock) and `desktop_present` returns immediately when none
+are pending. The pointer saves and restores the rectangle it covers instead of
+repainting the window beneath it, terminal text updates one row at a time, and
+bulk output is coalesced to at most one frame per 16 ms. Measured on this
+build: an idle desktop produced 7 frames in 3 seconds (the clock and status
+text), and the whole kernel, desktop included, lives in 62 KiB of heap.
+
+* **Win:** an idle machine does a few small repaints a second, not full
+  frames, which matters on battery and in a VM.
+* **Cost:** a window change repaints that window's rectangle, not just the
+  changed line, and there is no vsync, so real hardware could tear.
 
 ## Bugs found and fixed while building this
 

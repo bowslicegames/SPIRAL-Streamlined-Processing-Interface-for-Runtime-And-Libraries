@@ -49,6 +49,7 @@ typedef struct proc {
 extern proc_t *current_proc;
 
 void proc_init(void);
+void proc_reset(void);
 int  proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
               stream_t *in, stream_t *out, stream_t *err, const char *cmdline);
 void proc_exit(int code) __attribute__((noreturn));

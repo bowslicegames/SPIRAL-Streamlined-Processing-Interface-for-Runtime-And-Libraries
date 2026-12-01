@@ -121,11 +121,28 @@ conch:/ ls /bin/hel*
 | `syscalls` | list the implemented ABI surface |
 | `bench` | microbenchmarks |
 | `selftest` | run the kernel test suite |
+| `softboot` | `list` sections, restart one, or `rolling` restart all of them |
+| `desktop` | desktop `status`, `open`/`close` windows, `kbd`, `tap`, `perf`, `reset` |
 | `clear` | clear the screen |
 | `version` | version and build stamp |
 | `exit` | leave the shell (prints how to stop the machine) |
 | `reboot`, `halt`, `poweroff` | stop or restart the machine |
 | `true`, `false` | return success/failure |
+
+### Soft reboot and the desktop
+
+`softboot list` prints every restartable section with its state, restart count
+and last restart time; `softboot <section>` restarts exactly that one and
+`softboot rolling` restarts all of them one at a time. The sections are
+`console`, `fs`, `input`, `graphics`, `shell`, `desktop` and `personas`;
+`core` is listed but not restartable.
+
+`desktop status` reports the framebuffer, the window list, the pointer source
+and the keyboard/mouse/touch counters. `desktop open term|system|sections`
+and `desktop close ...` manage windows, `desktop kbd` toggles the on-screen
+keyboard, `desktop tap X Y` injects a click, `desktop perf` times 20 full
+frames, and `desktop reset` rebuilds the window manager. See
+[DESKTOP.md](DESKTOP.md).
 
 ## Running programs
 

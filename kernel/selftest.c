@@ -3,6 +3,8 @@
 #include "proc.h"
 #include "fs.h"
 #include "compat.h"
+#include "desktop.h"
+#include "subsys.h"
 
 static int pass_count, fail_count;
 
@@ -178,6 +180,30 @@ int selftest_run(bool verbose) {
 
     st = capture("help", out, sizeof out);
     check(st == 0 && has(out, "compat") && has(out, "selftest"), "shell help index", "builtin table");
+
+    st = capture("softboot list", out, sizeof out);
+    check(st == 0 && has(out, "graphics") && has(out, "core"),
+          "soft reboot: section registry", "8 sections listed");
+
+    st = capture("softboot input", out, sizeof out);
+    check(st == 0 && has(out, "restarted"), "soft reboot: one section", "input bounced alone");
+
+    st = capture("echo after-softboot", out, sizeof out);
+    check(st == 0 && has(out, "after-softboot"), "soft reboot: shell survives",
+          "echo after a section restart");
+
+    st = capture("softboot rolling", out, sizeof out);
+    check(st == 0 && has(out, "all sections back up"), "soft reboot: rolling restart",
+          "7 sections, one at a time");
+
+    st = capture("desktop status", out, sizeof out);
+    check(st == 0 && has(out, "desktop:"), "desktop: status", "framebuffer and windows");
+
+    if (desktop_active()) {
+        int dfails = desktop_selftest(stream_null());
+        check(dfails == 0, "desktop: framebuffer and input",
+              "pixel write/read, panel hit test, on-screen keyboard");
+    }
 
     check(heap_selfcheck() == 0, "heap consistent after suite", "no leaks in block list");
 

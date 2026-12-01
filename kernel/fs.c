@@ -1,5 +1,6 @@
 /* Spiral - in-memory filesystem, initrd unpacker and streams */
 #include "fs.h"
+#include "desktop.h"
 
 static fs_node *root;
 static uint32_t next_inode = 1;
@@ -369,6 +370,16 @@ stream_t *stream_for_pipe(pipe_t *pipe) {
     return s;
 }
 
+/* A window-backed stream is how the desktop terminal captures shell output;
+ * the sink lives in desktop.c and also mirrors to the serial console. */
+stream_t *stream_for_window(void *ctx) {
+    stream_t *s = kzalloc(sizeof *s);
+    if (!s) return NULL;
+    s->kind = STREAM_WINDOW;
+    s->ctx = ctx;
+    return s;
+}
+
 ssize_t stream_write(stream_t *s, const void *buf, size_t len) {
     if (!s) return -EBADF;
     switch (s->kind) {
@@ -379,6 +390,9 @@ ssize_t stream_write(stream_t *s, const void *buf, size_t len) {
         return fs_write(s->file, s->file->size, buf, len);
     case STREAM_PIPE:
         return pipe_write(s->pipe, buf, len);
+    case STREAM_WINDOW:
+        desktop_stream_write(s->ctx, buf, len);
+        return (ssize_t)len;
     case STREAM_NULL:
     default:
         return (ssize_t)len;

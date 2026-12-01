@@ -22,6 +22,12 @@ for d in "$QEMU_HOME/usr/share/qemu" "$QEMU_HOME/usr/share/seabios" "$QEMU_HOME/
         cp -n "$f" "$BIOS/" 2>/dev/null || true
     done
 done
+# A graphical display (VNC/sdl/gtk) also needs QEMU's keymap tables.
+if [ -d "$QEMU_HOME/usr/share/qemu/keymaps" ]; then
+    mkdir -p "$BIOS/keymaps"
+    cp -n "$QEMU_HOME/usr/share/qemu/keymaps/"* "$BIOS/keymaps/" 2>/dev/null || true
+fi
+
 if [ ! -f "$BIOS/bios-256k.bin" ]; then
     echo "missing BIOS images under $BIOS" >&2
     exit 127

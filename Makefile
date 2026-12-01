@@ -114,6 +114,16 @@ run: $(IMAGE)
 	scripts/qemu.sh -kernel $(IMAGE) -display none -serial stdio \
 		-no-reboot -m 256M -nic none
 
+# Graphical window: uses whatever display backend this QEMU was built with.
+# `make gui TOUCH=/tmp/spiral-touch.sock` attaches a COM2 touch digitizer.
+gui: $(IMAGE)
+	@if [ -n "$(TOUCH)" ]; then \
+		scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic none -no-reboot $(GUIARGS) \
+			-chardev socket,id=touch,path=$(TOUCH),server=on,wait=off -serial chardev:touch; \
+	else \
+		scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic none -no-reboot $(GUIARGS); \
+	fi
+
 test:
 	scripts/test.sh
 

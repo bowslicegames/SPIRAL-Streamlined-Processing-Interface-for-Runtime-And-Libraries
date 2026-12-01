@@ -259,6 +259,16 @@ void proc_init(void) {
     num_umaps = 0;
 }
 
+/* Restart path for the "personas" section: drop any user mappings and the
+ * process slot.  Only valid when no foreign process is on the CPU, which is
+ * the case for every shell/desktop command. */
+void proc_reset(void) {
+    current_proc = NULL;
+    user_reset();
+    num_umaps = 0;
+    next_pid = 100;
+}
+
 int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
              stream_t *in, stream_t *out, stream_t *err, const char *cmdline) {
     ident_t id;

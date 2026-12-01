@@ -4,9 +4,9 @@
 #include "proc.h"
 #include "shell.h"
 #include "compat.h"
-
-extern const uint8_t _binary_initrd_tar_start[];
-extern const uint8_t _binary_initrd_tar_end[];
+#include "gfx.h"
+#include "subsys.h"
+#include "desktop.h"
 
 static void banner(void) {
     static const char *const art[] = {
@@ -26,8 +26,6 @@ static void banner(void) {
 }
 
 void kmain(uint32_t magic, uint32_t mbi) {
-    (void)mbi;
-
     serial_init();
     console_init();
     banner();
@@ -37,10 +35,12 @@ void kmain(uint32_t magic, uint32_t mbi) {
 
     arch_init();
     mm_init();
-    input_init();
-    fs_init();
+
+    /* The framebuffer is probed before the sections start so the desktop and
+     * the pointer can use the real screen size from the first frame. */
+    bool have_gfx = gfx_init(mbi);
     proc_init();
-    shell_init();
+    subsys_init();          /* fs, input, graphics, shell, desktop, personas */
     cpu_sti();
 
     kprintf("\033[32m[ ok ]\033[0m multiboot1 -> long mode, paging, NX, 4-level tables\n");
@@ -52,13 +52,19 @@ void kmain(uint32_t magic, uint32_t mbi) {
     page_stats(&pused, &ptotal);
     kprintf("\033[32m[ ok ]\033[0m heap %lu KiB, frames %lu x 4 KiB\n", hfree / 1024, ptotal);
 
-    size_t initrd_len = (size_t)(_binary_initrd_tar_end - _binary_initrd_tar_start);
-    int files = 0;
-    if (initrd_len > 512) files = tar_unpack(fs_root(), _binary_initrd_tar_start, initrd_len);
     kprintf("\033[32m[ ok ]\033[0m initrd %lu bytes -> ramfs, %d files\n",
-            (unsigned long)initrd_len, files);
+            (unsigned long)subsys_initrd_bytes(), subsys_initrd_files());
 
     kprintf("\033[32m[ ok ]\033[0m personalities: linux-elf, android-dex, windows-pe, darwin-macho\n");
+    kprintf("\033[32m[ ok ]\033[0m sections: console fs input graphics shell desktop personas\n");
+    if (have_gfx && desktop_active()) {
+        const gfx_info_t *gi = gfx_info();
+        kprintf("\033[32m[ ok ]\033[0m desktop: %lux%lux%lu %s, mouse + keyboard + touch\n",
+                (unsigned long)gi->width, (unsigned long)gi->height,
+                (unsigned long)gi->bpp, gi->source);
+    } else {
+        kprintf("\033[1;33m[warn]\033[0m no linear framebuffer: text console only\n");
+    }
     kprintf("\033[32m[ ok ]\033[0m conch shell ready, boot complete at %lu ms\n\n",
             arch_ticks_ms());
 
@@ -66,6 +72,9 @@ void kmain(uint32_t magic, uint32_t mbi) {
     int rc = selftest_run(true);
     arch_exit_qemu(rc ? 1 : 0);
 #else
+    /* With a framebuffer the desktop owns the screen; the serial console keeps
+     * working because the window terminal mirrors its output there. */
+    if (have_gfx && desktop_active()) desktop_loop();
     shell_run();
 #endif
 }

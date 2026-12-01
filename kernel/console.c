@@ -37,6 +37,55 @@ int serial_getc(void) {
     return (int)inb(COM1);
 }
 
+/* ------------------------------------------------------------------ UART2 */
+/*
+ * COM2 is wired to the touch digitizer.  A panel that speaks the simple
+ * "T x y state" line protocol (see docs/DESKTOP.md) needs no other driver:
+ * the kernel polls the UART from the timer tick, so a touch generates no
+ * interrupt storm.  Real panels attach through the same in_pointer queue.
+ */
+
+#define COM2 0x2F8
+
+static bool com2_present;
+
+void serial2_init(void) {
+    /* Probe the scratch register: an absent UART reads back 0xFF on every
+     * port, which would otherwise look like an endless stream of data. */
+    outb(COM2 + 7, 0x5A);
+    com2_present = (inb(COM2 + 7) == 0x5A);
+    if (!com2_present) return;
+
+    outb(COM2 + 1, 0x00);
+    outb(COM2 + 3, 0x80);
+    outb(COM2 + 0, 0x01);
+    outb(COM2 + 1, 0x00);
+    outb(COM2 + 3, 0x03);
+    outb(COM2 + 2, 0xC7);
+    outb(COM2 + 4, 0x0B);   /* DTR + RTS + OUT2: some QEMU chardevs need OUT2 */
+}
+
+bool serial2_present(void) { return com2_present; }
+
+bool serial2_rx_ready(void) {
+    if (!com2_present) return false;
+    return (inb(COM2 + 5) & 0x01) != 0;
+}
+
+int serial2_getc(void) {
+    if (!serial2_rx_ready()) return -1;
+    return (int)inb(COM2);
+}
+
+void serial2_puts(const char *s) {
+    if (!com2_present) return;
+    for (size_t i = 0; s[i]; i++) {
+        int guard = 0;
+        while (!(inb(COM2 + 5) & 0x20) && guard++ < 100000) cpu_relax();
+        outb(COM2, (uint8_t)s[i]);
+    }
+}
+
 /* ------------------------------------------------------------------- VGA */
 
 #define VGA_WIDTH  80

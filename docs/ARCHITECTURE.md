@@ -217,15 +217,58 @@ sandbox for this persona.
 Tokenizer (quotes, escapes, `$VAR`, `${VAR}`, `$?`, `$PWD`, `$0`, `$$`),
 glob expansion (`*`, `?`) against the ramfs, pipeline construction, redirection
 (`>`, `>>`, `<`), `;` / `&&` / `||` lists, aliases (recursion-limited), history
-and line editing with completion. 47 builtins plus external execution through
+and line editing with completion. 48 builtins plus external execution through
 `proc_run`. See [SHELL.md](SHELL.md).
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 28 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 34 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, shell echo,
 pipeline, redirection, globbing, `&&`, `||`, variables, each of the four
 personalities, input redirection, fault isolation, binary identification, the compatibility matrix,
-the help index, and a final heap consistency check. `scripts/test.sh` builds
-with `-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
+the help index, the soft-reboot registry (single restart, rolling restart,
+shell survival through a restart), the desktop and its window state, the
+desktop's own framebuffer/panel/on-screen-keyboard checks, and a final heap
+consistency check. `scripts/test.sh` builds with
+`-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
 `SELFTEST: PASS`.
+
+## 10. Display, input and restartable sections
+
+### Framebuffer and compositor
+
+`gfx_init` asks the Multiboot loader for a linear framebuffer and, if there is
+none, programs Bochs VBE through the DISPI ports (QEMU stdvga); no VBE
+real-mode call is needed. The mode is 1024x768x32 and the framebuffer is
+reached through the kernel's 2 MiB pages. `gfx.c` provides clipped fills,
+lines, rounded frames, 8x8 text from `font8x8.c`, and save/restore of the
+small rectangle under the pointer.
+
+`desktop.c` owns the screen: a 28 px panel, three windows (terminal, system,
+sections), title-bar dragging, focus, an on-screen keyboard and the pointer.
+There is no back buffer and no timer-driven repaint: every change marks
+dirty rectangles, and `desktop_present` returns immediately when none are
+pending. The terminal window is a `STREAM_WINDOW` stream that also mirrors
+its output to COM1, so a headless serial session sees the same lines.
+
+### Input
+
+`input.c` turns PS/2 scancodes, 4-byte IntelliMouse packets and the COM2
+touch protocol into one `in_event` queue plus a pointer queue. IRQ1 and IRQ12
+both run the same 8042 dispatcher, which routes each byte by status bit 5
+(auxiliary data) instead of trusting the interrupt number; the 1 kHz timer
+polls the controller as well, so a queued byte is always consumed. Taps,
+drags and long presses are synthesised from the touch stream and fed to the
+same pointer path as the mouse.
+
+### Restartable sections
+
+`subsys.c` holds the section table: id, description, `start()`, optional
+`quiesce()`, and a `core` flag. Restarting a section detaches the old state
+and replays the same `start()` the boot used. `softboot <id>`, the sections
+window and `softboot rolling` all go through `subsys_restart`, which records
+the duration (TSC), the restart count and the last result per section.
+`softboot rolling` pumps input and the compositor for 50 ms three times
+between sections, so the machine keeps serving while the restart walks the
+table. `core` (paging, heap, PIC/PIT) has no start path and is reported as
+not restartable rather than pretended. See [DESKTOP.md](DESKTOP.md).

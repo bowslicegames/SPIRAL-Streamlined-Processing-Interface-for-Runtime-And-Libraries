@@ -40,7 +40,7 @@ void     fs_list(fs_node *dir, void (*cb)(fs_node *, void *), void *arg);
 int      tar_unpack(fs_node *root, const void *data, size_t len);
 
 /* Streams are the shell's uniform I/O abstraction. */
-typedef enum { STREAM_CONSOLE = 1, STREAM_FILE, STREAM_PIPE, STREAM_NULL } stream_kind;
+typedef enum { STREAM_CONSOLE = 1, STREAM_FILE, STREAM_PIPE, STREAM_NULL, STREAM_WINDOW } stream_kind;
 
 typedef struct pipe {
     uint8_t *buf;
@@ -54,6 +54,7 @@ typedef struct stream {
     fs_node    *file;
     pipe_t     *pipe;
     size_t      off;      /* read offset for STREAM_FILE */
+    void       *ctx;      /* STREAM_WINDOW: terminal that receives the text */
 } stream_t;
 
 pipe_t  *pipe_new(size_t cap);
@@ -66,6 +67,7 @@ stream_t *stream_console(void);
 stream_t *stream_null(void);
 stream_t *stream_for_file(fs_node *file);
 stream_t *stream_for_pipe(pipe_t *pipe);
+stream_t *stream_for_window(void *ctx);
 ssize_t   stream_write(stream_t *s, const void *buf, size_t len);
 ssize_t   stream_read(stream_t *s, void *buf, size_t len);
 int       stream_printf(stream_t *s, const char *fmt, ...);

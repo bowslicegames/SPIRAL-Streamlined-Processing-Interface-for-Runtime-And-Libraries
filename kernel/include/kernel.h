@@ -87,6 +87,11 @@ void serial_init(void);
 void serial_putc(char c);
 bool serial_rx_ready(void);
 int  serial_getc(void);
+void serial2_init(void);
+void serial2_puts(const char *s);
+bool serial2_present(void);
+bool serial2_rx_ready(void);
+int  serial2_getc(void);
 
 /* ------------------------------------------------------------------- cpu */
 static inline void outb(uint16_t port, uint8_t val) {
@@ -107,6 +112,11 @@ static inline uint16_t inw(uint16_t port) {
 }
 static inline void outl(uint16_t port, uint32_t val) {
     __asm__ volatile("outl %0, %1" ::"a"(val), "Nd"(port));
+}
+static inline uint32_t inl(uint16_t port) {
+    uint32_t r;
+    __asm__ volatile("inl %1, %0" : "=a"(r) : "Nd"(port));
+    return r;
 }
 static inline void io_wait(void) { outb(0x80, 0); }
 static inline void cpu_cli(void) { __asm__ volatile("cli" ::: "memory"); }
@@ -146,6 +156,7 @@ void gdt_init(void);
 void idt_init(void);
 void pic_init(void);
 void pic_eoi(int irq);
+void pic_set_mask(int irq, bool masked);
 void pit_init(uint32_t hz);
 uint64_t arch_ticks_ms(void);
 uint64_t arch_ticks_hz(void);
@@ -202,6 +213,12 @@ typedef enum {
     IN_CTRL_U,
     IN_CTRL_W,
     IN_EOF,
+    IN_ESC,
+    IN_F1,
+    IN_F2,
+    IN_F3,
+    IN_F4,
+    IN_F12,
 } in_event_type;
 
 typedef struct {
@@ -209,13 +226,43 @@ typedef struct {
     char ch;
 } in_event;
 
+/* Pointer events: one entry per mouse packet, touch report or gesture. */
+typedef struct {
+    int16_t  x, y;        /* absolute position, already clamped to the screen */
+    int16_t  dx, dy;      /* movement carried by this event */
+    uint8_t  buttons;     /* bit 0 left, bit 1 right, bit 2 middle */
+    uint8_t  changed;     /* buttons whose state changed */
+    int8_t   wheel;       /* scroll clicks (+ = away from the user) */
+    uint8_t  touch : 1;   /* came from the absolute digitizer */
+    uint8_t  tap : 1;     /* a complete tap was recognised */
+    uint8_t  longpress : 1;
+} in_pointer;
+
+#define POINTER_LEFT   0x01
+#define POINTER_RIGHT  0x02
+#define POINTER_MIDDLE 0x04
+
 void input_init(void);
-void input_push_char(char c);
+bool input_ready(void);               /* the 8042 answered during the last init */
+void input_shutdown(void);            /* quiesce for a soft reboot of the section */
+void input_poll_touch(void);
 void input_push_event(int type, char ch);
-bool input_has_event(void);
+bool input_poll_event(in_event *ev);
 in_event input_get(void);
 void keyboard_irq(void);
+void mouse_irq(void);
+void input_ps2_poll(void);
 bool input_ctrl_c_pending(void);
 void input_clear_ctrl_c(void);
+
+/* pointer (mouse, touchscreen, tablet) */
+bool input_poll_pointer(in_pointer *out);
+void input_pointer_state(in_pointer *out);
+void input_pointer_center(void);
+void input_touch_reset(void);
+const char *input_pointer_source(void);
+uint64_t input_kbd_irqs(void);
+uint64_t input_mouse_irqs(void);
+uint64_t input_touch_events(void);
 
 #endif /* SPIRAL_KERNEL_H */

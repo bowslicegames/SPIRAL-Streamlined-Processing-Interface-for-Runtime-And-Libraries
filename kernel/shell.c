@@ -1,5 +1,7 @@
 /* Spiral - conch, the native shell */
 #include "shell.h"
+#include "subsys.h"
+#include "desktop.h"
 #include "proc.h"
 #include "compat.h"
 
@@ -330,6 +332,8 @@ static int b_trace(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_syscalls(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_bench(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_selftest(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_softboot(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_desktop(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_clear(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_exit(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_reboot(int, char **, stream_t *, stream_t *, stream_t *);
@@ -376,6 +380,8 @@ static const builtin_t builtins[] = {
     { "syscalls", b_syscalls, "list the implemented ABI surface" },
     { "bench",    b_bench,    "microbenchmarks" },
     { "selftest", b_selftest, "run the kernel test suite" },
+    { "softboot", b_softboot, "restart one section, or roll all of them" },
+    { "desktop",  b_desktop,  "desktop status, windows, taps, timing" },
     { "clear",    b_clear,    "clear the screen" },
     { "version",  b_version,  "version and build stamp" },
     { "exit",     b_exit,     "leave the shell" },
@@ -1192,9 +1198,46 @@ static int b_selftest(int argc, char **argv, stream_t *in, stream_t *out, stream
     return selftest_run(true);
 }
 
+static int b_softboot(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in; (void)err;
+    const char *sub = argc > 1 ? argv[1] : "list";
+
+    if (!strcmp(sub, "list") || !strcmp(sub, "status")) {
+        stream_printf(out, "\n  \033[1mrestartable sections\033[0m\n\n");
+        for (int i = 0; i < subsys_count(); i++) {
+            const subsys_t *s = subsys_at(i);
+            stream_printf(out, "  \033[32m%-9s\033[0m %-8s %2lu restarts  %6lu us  %s\n",
+                          s->id, subsys_state_name(subsys_state_at(i)),
+                          (unsigned long)subsys_restarts(i),
+                          (unsigned long)subsys_last_us(i), s->title);
+        }
+        stream_printf(out, "\n  softboot <section>   restart just that one\n"
+                           "  softboot rolling     all of them, one at a time\n"
+                           "  softboot selftest    restart each and verify the system\n\n");
+        return 0;
+    }
+    if (!strcmp(sub, "rolling") || !strcmp(sub, "all")) {
+        return subsys_rolling_restart(out) ? 1 : 0;
+    }
+    if (!strcmp(sub, "selftest")) {
+        int checks = 0;
+        int fails = subsys_selftest(out, &checks);
+        stream_printf(out, "softboot: %d/%d sections usable after a restart\n",
+                      checks - fails, checks);
+        return fails ? 1 : 0;
+    }
+    return subsys_restart_by_name(sub, out) ? 0 : 1;
+}
+
+static int b_desktop(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in; (void)err;
+    return desktop_command(argc, argv, out);
+}
+
 static int b_clear(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in; (void)out; (void)err;
-    console_clear();
+    if (desktop_active()) desktop_clear();   /* the window terminal, not VGA */
+    else console_clear();
     return 0;
 }
 
@@ -1211,8 +1254,10 @@ static int b_reboot(int argc, char **argv, stream_t *in, stream_t *out, stream_t
 }
 
 static int b_halt(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
-    (void)argc; (void)argv; (void)in; (void)out; (void)err;
-    kprintf("\nSystem halted.\n");
+    (void)argc; (void)argv; (void)in; (void)err;
+    /* Through the stream so the window terminal and the serial console both
+     * see it; the boot gate greps for this exact line. */
+    stream_printf(out, "\nSystem halted.\n");
     arch_poweroff();
 }
 
@@ -1696,6 +1741,16 @@ void shell_init(void) {
     strcpy(aliases[0].name, "ll"); strcpy(aliases[0].value, "ls -l");
     strcpy(aliases[1].name, "la"); strcpy(aliases[1].value, "ls -a");
     strcpy(aliases[2].name, ".."); strcpy(aliases[2].value, "cd ..");
+}
+
+/* ------------------------------------------------- desktop terminal hooks */
+
+void shell_prompt(char *buf, size_t cap) { make_prompt(buf, cap); }
+void shell_history_add(const char *line) { if (line && *line) history_add(line); }
+int shell_history_count(void) { return history_count; }
+const char *shell_history_line(int i) {
+    if (i < 0 || i >= history_count) return "";
+    return history[i];
 }
 
 void shell_run(void) {

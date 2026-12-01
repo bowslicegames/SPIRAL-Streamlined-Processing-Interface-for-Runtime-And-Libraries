@@ -12,13 +12,17 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (157000 bytes)
+image: build/spiral.elf (193988 bytes)
+[ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
-[ ok ] heap 4095 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 51200 bytes -> ramfs, 6 files
+[ ok ] cpu: QEMU Virtual CPU version 2.5+
+[ ok ] heap 4032 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 51200 bytes -> ramfs, 11 files
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
-[ ok ] conch shell ready, boot complete at 3 ms
+[ ok ] sections: console fs input graphics shell desktop personas
+[ ok ] desktop: 1024x768x32 bochs-vbe, mouse + keyboard + touch
+[ ok ] conch shell ready, boot complete at 2 ms
 ```
 
 ## Is this a Linux distribution?
@@ -48,8 +52,10 @@ Build-time externals are the toolchain (GCC, binutils, objcopy), GNU Make,
 Python 3 for the payload generators, and QEMU as the test machine. The image is
 a Multiboot 1 ELF, not a boot sector: QEMU's `-kernel` loader loads the 32-bit
 stage 1, which then builds the page tables and enters the 64-bit kernel. A
-Multiboot-capable loader such as GRUB should also work but is not tested here;
-there is no MBR or bare-metal boot path.
+Multiboot-capable loader such as GRUB works too: the `Release ISO` workflow
+builds `spiral-os-<version>.iso` with `grub-mkrescue` and boot-tests it from
+CD-ROM. It is a BIOS/CSM image (x86_64); there is no UEFI path and no
+bare-metal installer.
 
 ## What actually runs
 
@@ -87,6 +93,45 @@ survived-fault:139
 
 A longer transcript is in [docs/DEMO.txt](docs/DEMO.txt).
 
+## Desktop, input and soft reboot
+
+When a linear framebuffer is available (a Multiboot one, or QEMU's stdvga
+through Bochs VBE) the kernel hands the screen to a small compositor: a panel
+with the shell, a system monitor and a sections window, plus the conch
+terminal in a window that still mirrors every line to COM1. It runs at
+1024x768x32, has no back buffer, paints only dirty rectangles, and updates the
+terminal one text row at a time. An idle desktop repaints only its clock and
+status text, a few frames per second.
+
+* **Mouse and keyboard.** PS/2 keyboard and IntelliMouse (wheel) on IRQ1 and
+  IRQ12. Both interrupts feed one 8042 byte dispatcher, and the 1 kHz timer
+  drains a pending byte, so an unread mouse packet can never block the
+  keyboard. Typing always goes to the terminal, whichever window was clicked
+  last.
+* **Touchscreen.** An absolute digitizer on COM2 speaking
+  `T <x> <y> <state> [pressure]`, with `x`/`y` scaled 0..32767 across the
+  screen and `state` 1=down, 0=up, 2=move (`R` resets the digitizer). A tap
+  clicks, a drag moves, a still long press (>700 ms) emits a right-button click
+  (no context menu yet), and
+  `F1` — or the `Kbd` panel button — opens an on-screen QWERTY keyboard for
+  touch-only machines.
+* **Soft reboot.** The kernel is split into restartable sections — `console`,
+  `fs`, `input`, `graphics`, `shell`, `desktop`, `personas` — each with the
+  same `start()` function the boot used. `softboot <section>` quiesces one
+  section and starts it again while everything else keeps running;
+  `softboot rolling` bounces all seven one at a time. Nothing resets, the PIT
+  keeps ticking, and the compositor keeps painting between sections. `core`
+  (paging, heap, PIC/PIT) is listed but not restartable, and says so.
+
+Verified on QEMU 8.2.2 with a VNC display client: clicking the `input` row in
+the sections window restarted it in about 0.3 ms (`softboot: input restarted
+in 312 us`), and keyboard and mouse still worked afterwards; a rolling restart
+brought all seven sections back without a machine reset; a COM2 tap on the
+on-screen keyboard typed `q` into the terminal and a touch on its `Enter` key
+submitted the line. The protocol, the section table and the exact test
+procedure are in [docs/DESKTOP.md](docs/DESKTOP.md). There is no package or
+update format yet: `softboot fs` re-imports the image the machine booted with.
+
 ## Build and run
 
 Requirements: `gcc`, `ld`, `objcopy`, GNU `make`, `python3`, and QEMU (`qemu-system-x86_64`).
@@ -96,16 +141,27 @@ host's `-m64`.
 ```sh
 make            # build build/spiral.elf
 make run        # boot it, serial console on stdio (Ctrl-A X to quit)
+make gui        # boot it with a graphical window (VNC, SDL, GTK, Cocoa...)
 make test       # build with the in-kernel self-test and run headlessly
 make clean
 ```
 
+Pushing a `v*` tag (or running the `Release ISO` workflow by hand) builds the
+bootable ISO, boots it from CD-ROM in QEMU, and attaches it to a GitHub
+release. To boot a published image:
+
+```sh
+qemu-system-x86_64 -cdrom spiral-os-<version>.iso -m 256M
+```
+
 `make test` boots a self-test image that exercises the heap, frame allocator,
 initrd, shell pipelines/redirection/globbing/variables, input redirection, each personality,
-binary identification and the compatibility matrix, then reports:
+binary identification, the compatibility matrix, the restartable-section
+registry (single restart, rolling restart, shell survival) and the desktop,
+then reports:
 
 ```
-SELFTEST: PASS 28/28
+SELFTEST: PASS 34/34
 selftest: PASS
 ```
 
@@ -116,9 +172,10 @@ a 64-bit blob), so the build produces `build/spiral.elf` directly and
 ## The shell: conch
 
 A from-scratch shell with quoting, variables, globbing, pipelines, redirection,
-`&&`/`||`/`;` lists, history, tab completion, and 47 builtins
+`&&`/`||`/`;` lists, history, tab completion, and 48 builtins
 (`ls`, `cat`, `grep`, `wc`, `tree`, `ps`, `mem`, `file`, `compat`, `run`,
-`bench`, `selftest`, ...). It also runs foreign executables directly:
+`bench`, `selftest`, `softboot`, `desktop`, ...). It also runs foreign
+executables directly:
 
 ```
 conch:/ hello.exe
@@ -194,13 +251,18 @@ kernel/          the kernel and shell
   syscall.c win32.c          syscall dispatch and Win32 shim
   fs.c           ramfs, initrd unpacking, streams and pipes
   shell.c        conch
+  input.c        PS/2 keyboard/mouse, COM2 touch digitizer, event queue
+  gfx.c          framebuffer probe, primitives, 8x8 text, pointer saves
+  desktop.c      compositor, window manager, terminal window, sections UI
+  subsys.c       restartable sections and the soft-reboot engine
+  font8x8.c      public-domain 8x8 VGA glyphs
   selftest.c     in-kernel test suite
   compat.c       format identification and the compatibility matrix
 user/            freestanding Linux-ABI test programs
 tools/           mkpe.py, mkmacho.py, mkdex.py, mkinitrd.py
 initrd/          files baked into the ramfs
 scripts/         qemu.sh, test.sh
-docs/            architecture, compatibility, design, shell, demo transcript
+docs/            architecture, compatibility, design, desktop, shell, demo transcript
 ```
 
 ## Design goals
@@ -213,10 +275,19 @@ docs/            architecture, compatibility, design, shell, demo transcript
    become exit status 139, not a panic.
 4. **No pretend.** Anything not implemented returns `-ENOSYS` and is reported;
    the `compat` and `file` commands tell the truth about what will run.
+5. **Restart in place.** A section can be bounced without resetting the
+   machine, so rebuilding one subsystem does not cost the others their state;
+   the rest of the system keeps running and the UI keeps painting. (The
+   package/update format that would drive this does not exist yet.)
+6. **A quiet screen.** The compositor has no back buffer: it paints dirty
+   rectangles only, the terminal updates one text row per change, and the
+   pointer saves and restores the rectangle it covers. The only periodic work
+   is the clock and status text at 1–2 Hz — never a full repaint.
 
 ## Roadmap
 
 The honest gaps, in rough priority order: a block device and a real filesystem,
 ELF dynamic linking, a PE DLL loader, ARM64 execution for iOS/Android native
-code, SMP, networking, a graphics stack, per-process page tables, and a
-capability-based security model. None of these are claimed today.
+code, SMP, networking, GPU acceleration and mode setting beyond Bochs VBE,
+per-process page tables, and a capability-based security model. None of these
+are claimed today.

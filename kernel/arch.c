@@ -144,6 +144,8 @@ void proc_user_kill(regs_t *r) {
 void timer_irq(void) {
     timer_ticks++;
     input_poll_serial();
+    input_poll_touch();   /* COM2 digitizer: taps and long presses keep working */
+    input_ps2_poll();
 }
 
 uint64_t arch_ticks_ms(void) {
@@ -188,9 +190,18 @@ void pic_init(void) {
     io_wait();
     outb(0xA1, 0x01);
     io_wait();
-    /* Unmask IRQ0 (timer) and IRQ1 (keyboard). */
-    outb(0x21, 0xFC);
-    outb(0xA1, 0xFF);
+    /* Unmask IRQ0 (timer), IRQ1 (keyboard), IRQ2 (PIC cascade) and
+     * IRQ12 (PS/2 mouse).  input_init() owns IRQ1/IRQ12 from here on. */
+    outb(0x21, 0xF8);
+    outb(0xA1, 0xEF);
+}
+
+void pic_set_mask(int irq, bool masked) {
+    if (irq < 0 || irq > 15) return;
+    uint16_t port = irq < 8 ? 0x21 : 0xA1;
+    uint8_t bit = (uint8_t)(1u << (irq < 8 ? irq : irq - 8));
+    uint8_t cur = inb(port);
+    outb(port, masked ? (uint8_t)(cur | bit) : (uint8_t)(cur & ~bit));
 }
 
 void pit_init(uint32_t hz) {
@@ -264,6 +275,12 @@ void isr_dispatch(regs_t *r) {
     if (v == 33) {
         keyboard_irq();
         pic_eoi(1);
+        return;
+    }
+
+    if (v == 44) {          /* IRQ12: auxiliary PS/2 port (mouse) */
+        mouse_irq();
+        pic_eoi(12);
         return;
     }
 
