@@ -4,6 +4,10 @@
 
 static fs_node *root;
 static uint32_t next_inode = 1;
+static uint64_t changes;   /* mutations since boot; the store watches this */
+
+uint64_t fs_changes(void) { return changes; }
+void fs_changes_reset(void) { changes = 0; }
 
 static fs_node *node_new(const char *name, fs_type type) {
     fs_node *n = kzalloc(sizeof *n);
@@ -16,6 +20,28 @@ static fs_node *node_new(const char *name, fs_type type) {
 }
 
 fs_node *fs_root(void) { return root; }
+
+fs_node *fs_alloc_root(void) {
+    fs_node *n = node_new("/", FS_DIR);
+    if (n) n->parent = NULL;
+    return n;
+}
+
+/* Only the store uses these, to build a snapshot away from the live tree and
+ * swap it in after every record has been applied successfully. */
+void fs_set_root(fs_node *new_root) { root = new_root; }
+
+void fs_free_tree(fs_node *n) {
+    if (!n) return;
+    fs_node *c = n->children;
+    while (c) {
+        fs_node *next = c->next;
+        fs_free_tree(c);
+        c = next;
+    }
+    kfree(n->data);
+    kfree(n);
+}
 
 fs_node *fs_child(fs_node *dir, const char *name) {
     if (!dir || dir->type != FS_DIR) return NULL;
@@ -112,6 +138,7 @@ static int fs_mkdir_p_at_impl(fs_node *cwd, const char *path) {
             c = node_new(comp, FS_DIR);
             if (!c) return -ENOMEM;
             add_child(cur, c);
+            changes++;
         } else if (c->type != FS_DIR) {
             return -ENOTDIR;
         }
@@ -138,6 +165,7 @@ int fs_create_at(fs_node *cwd, const char *path, fs_node **out) {
     fs_node *n = node_new(leaf, FS_FILE);
     if (!n) return -ENOMEM;
     add_child(dir, n);
+    changes++;
     if (out) *out = n;
     return 0;
 }
@@ -170,12 +198,14 @@ ssize_t fs_write(fs_node *n, size_t off, const void *buf, size_t len) {
     if (off > n->size) memset(n->data + n->size, 0, off - n->size);
     memcpy(n->data + off, buf, len);
     if (need > n->size) n->size = need;
+    changes++;
     return (ssize_t)len;
 }
 
 int fs_truncate(fs_node *n) {
     if (!n || n->type != FS_FILE) return -EISDIR;
     n->size = 0;
+    changes++;
     return 0;
 }
 
@@ -190,6 +220,7 @@ int fs_unlink_at(fs_node *cwd, const char *path) {
             if (prev) prev->next = c->next; else dir->children = c->next;
             kfree(c->data);
             kfree(c);
+            changes++;
             return 0;
         }
     }
@@ -198,6 +229,48 @@ int fs_unlink_at(fs_node *cwd, const char *path) {
 
 int fs_unlink(const char *path) { return fs_unlink_at(root, path); }
 
+/* Copy one file to a new name.  The caller owns both paths; the destination
+ * must not exist. */
+int fs_copy_file(const char *from, const char *to) {
+    fs_node *src = fs_lookup(from);
+    if (!src || src->type != FS_FILE || fs_lookup(to)) return -1;
+    fs_node *out = NULL;
+    if (fs_create(to, &out) < 0 || !out) return -1;
+    out->mode = src->mode;
+    static uint8_t buf[1024];
+    size_t off = 0;
+    while (off < src->size) {
+        size_t want = src->size - off;
+        if (want > sizeof buf) want = sizeof buf;
+        ssize_t n = fs_read(src, off, buf, want);
+        if (n <= 0 || fs_write(out, off, buf, (size_t)n) != n) {
+            fs_unlink(to);
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+/* Rename within the tree. Files are copied to the new name and the old name is
+ * removed; an empty directory can be moved without copying anything. */
+int fs_rename(const char *from, const char *to) {
+    fs_node *src = fs_lookup(from);
+    if (!src || fs_lookup(to)) return -1;
+    if (src == root) return -1;
+    if (src->type == FS_DIR) {
+        if (src->children) return -1;
+        if (fs_mkdir_p(to) < 0) return -1;
+        return fs_unlink(from);
+    }
+    if (fs_copy_file(from, to) < 0) return -1;
+    if (fs_unlink(from) < 0) {
+        fs_unlink(to);
+        return -1;
+    }
+    return 0;
+}
+
 int fs_path(fs_node *n, char *buf, size_t cap) {
     if (!n || !cap) return -EINVAL;
     if (n == root) {
@@ -205,17 +278,24 @@ int fs_path(fs_node *n, char *buf, size_t cap) {
         buf[cap - 1] = 0;
         return 0;
     }
-    char tmp[512];
-    tmp[0] = 0;
-    if (n->parent && n->parent != root) {
-        char parent[512];
-        fs_path(n->parent, parent, sizeof parent);
-        ksnprintf(tmp, sizeof tmp, "%s/%s", parent, n->name);
-    } else {
-        ksnprintf(tmp, sizeof tmp, "/%s", n->name);
+    /* Walk up once and build down, so a deep tree cannot consume two 512-byte
+     * frames per level on the small kernel stack. */
+    fs_node *chain[128];
+    int depth = 0;
+    for (fs_node *p = n; p && p != root; p = p->parent) {
+        if (depth >= (int)ARRAY_LEN(chain)) return -ENAMETOOLONG;
+        chain[depth++] = p;
     }
-    strncpy(buf, tmp, cap - 1);
-    buf[cap - 1] = 0;
+    if (depth == 0) return -EINVAL;
+    size_t used = 0;
+    for (int i = depth - 1; i >= 0; i--) {
+        size_t nl = strlen(chain[i]->name);
+        if (used + 1 + nl + 1 > cap) return -ENAMETOOLONG;
+        buf[used++] = '/';
+        memcpy(buf + used, chain[i]->name, nl);
+        used += nl;
+    }
+    buf[used] = 0;
     return 0;
 }
 
@@ -225,6 +305,21 @@ void fs_list(fs_node *dir, void (*cb)(fs_node *, void *), void *arg) {
 }
 
 /* --------------------------------------------------------------- tarball */
+
+/* Never let a tar entry climb out of the directory it is unpacked into.  The
+ * host inbox and the initrd are both tarballs, and ".." is not a path any
+ * payload should be able to write through. */
+static bool tar_path_safe(const char *rel) {
+    const char *p = rel;
+    while (*p) {
+        while (*p == '/') p++;
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        size_t n = (size_t)(p - start);
+        if (n == 2 && start[0] == '.' && start[1] == '.') return false;
+    }
+    return true;
+}
 
 static size_t parse_octal(const char *s, size_t n) {
     size_t v = 0;
@@ -269,6 +364,7 @@ int tar_unpack(fs_node *dst, const void *data, size_t len) {
         char *rel = name;
         while (*rel == '/') rel++;
         if (rel[0] == '.' && rel[1] == '/') rel += 2;
+        if (!tar_path_safe(rel)) { off += ALIGN_UP(size, 512); continue; }
 
         if (type == '5' || (size == 0 && name[0] && name[strlen(name) - 1] == '/')) {
             fs_mkdir_p_at_impl(dst, rel);
@@ -454,7 +550,7 @@ void fs_init(void) {
     memset(&null_stream, 0, sizeof null_stream);
     null_stream.kind = STREAM_NULL;
     next_inode = 1;
-    root = node_new("/", FS_DIR);
+    root = fs_alloc_root();
     fs_mkdir_p("/bin");
     fs_mkdir_p("/etc");
     fs_mkdir_p("/tmp");

@@ -1,5 +1,6 @@
 /* Spiral - Linux and Darwin syscall personalities */
 #include "proc.h"
+#include "net.h"
 
 /* ------------------------------------------------------------ fd plumbing */
 
@@ -12,7 +13,10 @@ typedef struct {
 } fd_entry;
 
 static fd_entry fdtab[16];
+static int fd_sock[16];          /* fd -> net socket id, or -1 */
 static int fd_pid = -1;
+
+static inline uint16_t fd_be16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
 static bool trace_on;
 static uint64_t logged[8];
 
@@ -22,15 +26,79 @@ bool syscall_get_trace(void) { return trace_on; }
 static void fd_sync(void) {
     if (!current_proc) return;
     if (fd_pid != current_proc->pid) {
+        /* A socket belongs to the process that opened it: close them all when
+         * the process table moves on instead of leaking table slots. */
+        if (fd_pid >= 0) {
+            for (int i = 0; i < 16; i++)
+                if (fd_sock[i] >= 0) net_close(fd_sock[i]);
+        }
         memset(fdtab, 0, sizeof fdtab);
+        for (int i = 0; i < 16; i++) fd_sock[i] = -1;
         fd_pid = current_proc->pid;
     }
+}
+
+static int sock_fd_alloc(int sid) {
+    fd_sync();
+    for (int i = 3; i < 16; i++) {
+        if (!fdtab[i].used && fd_sock[i] < 0) {
+            fdtab[i].used = true;
+            fdtab[i].node = NULL;
+            fdtab[i].off = 0;
+            fdtab[i].flags = 0;
+            fd_sock[i] = sid;
+            return i;
+        }
+    }
+    cpu_sti();
+    net_close(sid);
+    cpu_cli();
+    return -EMFILE;
+}
+
+static int sock_fd_id(int fd) {
+    if (fd < 3 || fd >= 16) return -1;
+    fd_sync();
+    return fd_sock[fd];
+}
+
+static bool copy_sockaddr(uint64_t ptr, uint64_t plen, uint8_t ip[4], uint16_t *port) {
+    if (!ptr) return false;
+    if (plen < 16 || !user_range_ok(ptr, 16)) return false;
+    uint8_t sa[16];
+    if (user_copy_from(sa, ptr, 16) < 0) return false;
+    if (*(uint16_t *)(sa + 0) != 2) return false;      /* AF_INET */
+    if (port) *port = fd_be16(*(uint16_t *)(sa + 2));
+    if (ip) memcpy(ip, sa + 4, 4);
+    return true;
+}
+
+static long put_sockaddr(uint64_t addr, uint64_t lenptr, const uint8_t ip[4],
+                         uint16_t port) {
+    if (!addr) return 0;
+    uint8_t sa[16];
+    memset(sa, 0, sizeof sa);
+    *(uint16_t *)(sa + 0) = 2;
+    *(uint16_t *)(sa + 2) = fd_be16(port);
+    memcpy(sa + 4, ip, 4);
+    uint32_t want = 16;
+    if (lenptr) {
+        if (!user_range_writable(lenptr, 4)) return -EFAULT;
+        if (user_copy_from(&want, lenptr, 4) < 0) return -EFAULT;
+    }
+    size_t copy = want < 16 ? want : 16;
+    if (copy && user_copy_to(addr, sa, copy) < 0) return -EFAULT;
+    if (lenptr) {
+        uint32_t l = 16;
+        if (user_copy_to(lenptr, &l, 4) < 0) return -EFAULT;
+    }
+    return 0;
 }
 
 static int fd_alloc(fs_node *node, int flags) {
     fd_sync();
     for (int i = 3; i < 16; i++) {
-        if (!fdtab[i].used) {
+        if (!fdtab[i].used && fd_sock[i] < 0) {
             fdtab[i].used = true;
             fdtab[i].node = node;
             fdtab[i].off = 0;
@@ -107,6 +175,13 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
             cpu_cli();
             return n;
         }
+        int rsid = sock_fd_id((int)a0);
+        if (rsid >= 0) {
+            cpu_sti();
+            long n = net_recv(rsid, (void *)a1, a2, 8000);
+            cpu_cli();
+            return n < 0 ? -EAGAIN : n;
+        }
         uint64_t off = 0;
         fs_node *f = fd_lookup((int)a0, &off);
         if (!f) return -EBADF;
@@ -117,6 +192,14 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 1: { /* write */
         if (a0 == 1) return write_common(p->out, a1, a2);
         if (a0 == 2) return write_common(p->err, a1, a2);
+        int wsid = sock_fd_id((int)a0);
+        if (wsid >= 0) {
+            if (!user_range_ok(a1, a2)) return -EFAULT;
+            cpu_sti();
+            long n = net_send(wsid, (const void *)a1, a2);
+            cpu_cli();
+            return n < 0 ? -EAGAIN : n;
+        }
         {
             fs_node *f = fd_lookup((int)a0, NULL);
             if (!f) return -EBADF;
@@ -127,6 +210,16 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 3: { /* close */
         if (a0 < 3 || a0 >= 16) return -EBADF;
         fd_sync();
+        if (fd_sock[a0] >= 0) {
+            int sid = fd_sock[a0];
+            fd_sock[a0] = -1;
+            fdtab[a0].used = false;
+            cpu_sti();
+            net_close(sid);
+            cpu_cli();
+            return 0;
+        }
+        if (!fdtab[a0].used) return -EBADF;
         fdtab[a0].used = false;
         fdtab[a0].node = NULL;
         return 0;
@@ -137,8 +230,9 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         fs_node *n = NULL;
         if (nr == 5) {
             if (a0 < 3) n = NULL;
+            else if (sock_fd_id((int)a0) >= 0) n = NULL;   /* socket: zeroed stat */
             else n = fd_lookup((int)a0, NULL);
-            if (!n && a0 >= 3) return -EBADF;
+            if (!n && a0 >= 3 && sock_fd_id((int)a0) < 0) return -EBADF;
         } else {
             char path[256];
             if (copy_user_string(a1, path, sizeof path) < 0) return -EFAULT;
@@ -149,6 +243,7 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return user_copy_to(a2, st, sizeof st);
     }
     case 8: { /* lseek */
+        if (sock_fd_id((int)a0) >= 0) return -ESPIPE;
         fs_node *f = fd_lookup((int)a0, NULL);
         if (!f) return -EBADF;
         fd_sync();
@@ -274,6 +369,131 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
             fs_truncate(n);
         }
         return fd_alloc(n, (int)a2);
+    }
+    case 41: { /* socket */
+        if (a0 != 2) return -EINVAL;                 /* AF_INET */
+        int type = (int)(a1 & 0xF);
+        if (type != 1 && type != 2) return -EINVAL;  /* SOCK_STREAM / SOCK_DGRAM */
+        int sid = net_socket(type == 1 ? NET_TCP : NET_UDP);
+        if (sid < 0) return -ENETUNREACH;
+        return sock_fd_alloc(sid);
+    }
+    case 42: { /* connect */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        uint8_t ip[4];
+        uint16_t port = 0;
+        if (!copy_sockaddr(a1, a2, ip, &port)) return -EINVAL;
+        cpu_sti();
+        int rc = net_connect(sid, ip, port, 8000);
+        cpu_cli();
+        return rc < 0 ? -ECONNREFUSED : 0;
+    }
+    case 43: { /* accept */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        uint8_t peer[4];
+        uint16_t port = 0;
+        cpu_sti();
+        int child = net_accept(sid, peer, &port, 30000);
+        cpu_cli();
+        if (child < 0) return -EAGAIN;
+        int fd = sock_fd_alloc(child);
+        if (fd < 0) return fd;
+        long rc = put_sockaddr(a1, a2, peer, port);
+        if (rc < 0) {
+            net_close(child);
+            fd_sock[fd] = -1;
+            fdtab[fd].used = false;
+            return rc;
+        }
+        return fd;
+    }
+    case 44: { /* sendto */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        if (!user_range_ok(a1, a2)) return -EFAULT;
+        cpu_sti();
+        if (a4) {
+            uint8_t ip[4];
+            uint16_t port = 0;
+            if (!copy_sockaddr(a4, a5, ip, &port)) { cpu_cli(); return -EINVAL; }
+            long n = net_sendto(sid, (const void *)a1, a2, ip, port);
+            cpu_cli();
+            return n < 0 ? -EAGAIN : n;
+        }
+        long n = net_send(sid, (const void *)a1, a2);
+        cpu_cli();
+        return n < 0 ? -EAGAIN : n;
+    }
+    case 45: { /* recvfrom */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        if (!user_range_writable(a1, a2)) return -EFAULT;
+        uint8_t ip[4];
+        uint16_t port = 0;
+        cpu_sti();
+        long n = net_recvfrom(sid, (void *)a1, a2, ip, &port, 8000);
+        cpu_cli();
+        if (n < 0) return -EAGAIN;
+        if (a4) {
+            long rc = put_sockaddr(a4, a5, ip, port);
+            if (rc < 0) return rc;
+        }
+        return n;
+    }
+    case 48: { /* shutdown: half-close, the descriptor stays open */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        if (a1 != 0 && a1 != 1 && a1 != 2) return -EINVAL;
+        cpu_sti();
+        int rc = net_shutdown(sid, (int)a1);
+        cpu_cli();
+        return rc < 0 ? -ENOTCONN : 0;
+    }
+    case 49: { /* bind */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        uint16_t port = 0;
+        if (!copy_sockaddr(a1, a2, NULL, &port)) return -EINVAL;
+        return net_bind(sid, port) < 0 ? -EINVAL : 0;
+    }
+    case 50: { /* listen */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        return net_listen(sid) < 0 ? -EINVAL : 0;
+    }
+    case 51: { /* getsockname */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        const net_info_t *ni = net_info();
+        uint8_t zero[4] = { 0, 0, 0, 0 };
+        int port = net_local_port(sid);
+        return put_sockaddr(a1, a2, ni && ni->present ? ni->ip : zero, (uint16_t)port);
+    }
+    case 52: { /* getpeername */
+        int sid = sock_fd_id((int)a0);
+        if (sid < 0) return -EBADF;
+        net_sock_row_t rows[NET_MAX_SOCKETS];
+        int count = net_sockets_snapshot(rows, NET_MAX_SOCKETS);
+        for (int i = 0; i < count; i++) {
+            if (rows[i].id != sid) continue;
+            if (!(rows[i].peer[0] | rows[i].peer[1] | rows[i].peer[2] | rows[i].peer[3]))
+                return -ENOTCONN;
+            return put_sockaddr(a1, a2, rows[i].peer, rows[i].rport);
+        }
+        return -ENOTCONN;
+    }
+    case 53: return -EOPNOTSUPP;   /* socketpair */
+    case 54: return 0;             /* setsockopt: accepted, no options modelled */
+    case 55: {                     /* getsockopt: report zeroes, length 4 */
+        if (a3 && a4 && user_range_writable(a3, 4)) {
+            uint32_t zero = 0;
+            user_copy_to(a3, &zero, 4);
+            uint32_t l = 4;
+            if (user_range_writable(a4, 4)) user_copy_to(a4, &l, 4);
+        }
+        return 0;
     }
     case 2: { /* legacy open */
         char path[256];

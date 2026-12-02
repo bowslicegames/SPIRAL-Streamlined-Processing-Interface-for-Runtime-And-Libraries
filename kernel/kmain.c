@@ -7,6 +7,10 @@
 #include "gfx.h"
 #include "subsys.h"
 #include "desktop.h"
+#include "store.h"
+#include "apps.h"
+#include "ata.h"
+#include "net.h"
 
 static void banner(void) {
     static const char *const art[] = {
@@ -55,8 +59,28 @@ void kmain(uint32_t magic, uint32_t mbi) {
     kprintf("\033[32m[ ok ]\033[0m initrd %lu bytes -> ramfs, %d files\n",
             (unsigned long)subsys_initrd_bytes(), subsys_initrd_files());
 
+    if (store_ready()) {
+        const store_info_t *s = store_info();
+        kprintf("\033[32m[ ok ]\033[0m disk /dev/ata0: %s, %lu MiB, snapshot gen %lu (%lu files)\n",
+                ata_info()->model, (unsigned long)(ata_capacity_bytes() / (1024 * 1024)),
+                (unsigned long)s->generation, (unsigned long)s->records);
+    } else {
+        kprintf("\033[1;33m[ .. ]\033[0m no ATA disk: ramfs only, /home is volatile\n");
+    }
+
+    if (net_ready()) {
+        const net_info_t *n = net_info();
+        kprintf("\033[32m[ ok ]\033[0m network: %s %02x:%02x:%02x:%02x:%02x:%02x, link %s\n",
+                n->model, n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4],
+                n->mac[5], n->link_up ? "up" : "down");
+    } else {
+        kprintf("\033[1;33m[ .. ]\033[0m no network adapter (e1000); local features only\n");
+    }
+
     kprintf("\033[32m[ ok ]\033[0m personalities: linux-elf, android-dex, windows-pe, darwin-macho\n");
-    kprintf("\033[32m[ ok ]\033[0m sections: console fs input graphics shell desktop personas\n");
+    kprintf("\033[32m[ ok ]\033[0m applications: %d installed under /apps, 5 built in\n",
+            apps_count());
+    kprintf("\033[32m[ ok ]\033[0m sections: console fs storage network input graphics shell desktop personas\n");
     if (have_gfx && desktop_active()) {
         const gfx_info_t *gi = gfx_info();
         kprintf("\033[32m[ ok ]\033[0m desktop: %lux%lux%lu %s, mouse + keyboard + touch\n",

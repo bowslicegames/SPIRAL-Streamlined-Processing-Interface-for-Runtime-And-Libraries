@@ -4,6 +4,10 @@
 #include "desktop.h"
 #include "proc.h"
 #include "compat.h"
+#include "store.h"
+#include "apps.h"
+#include "ata.h"
+#include "net.h"
 
 /* ------------------------------------------------------------------ state */
 
@@ -312,6 +316,13 @@ static int b_cp(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_mv(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_tree(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_df(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_sync(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_store(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_ip(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_ping(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_http(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_netstat(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_app(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_file(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_compat(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_run(int, char **, stream_t *, stream_t *, stream_t *);
@@ -359,6 +370,13 @@ static const builtin_t builtins[] = {
     { "mv",       b_mv,       "move or rename a file" },
     { "tree",     b_tree,     "recursive listing" },
     { "df",       b_df,       "filesystem usage" },
+    { "sync",     b_sync,     "save the in-memory tree to the disk" },
+    { "store",    b_store,    "persistent store status" },
+    { "ip",       b_ip,       "network status and configuration" },
+    { "ping",     b_ping,     "send ICMP echo requests" },
+    { "http",     b_http,     "fetch a URL or serve files" },
+    { "netstat",  b_netstat,  "network connections and listeners" },
+    { "app",      b_app,      "install, list, run or remove applications" },
     { "file",     b_file,     "identify binary formats" },
     { "compat",   b_compat,   "show the compatibility matrix" },
     { "run",      b_run,      "execute a binary with its native runner" },
@@ -944,8 +962,289 @@ static int b_df(int argc, char **argv, stream_t *in, stream_t *out, stream_t *er
     char human[32];
     human_size(human, sizeof human, fs_usage(fs_root()));
     stream_printf(out, "Filesystem     Size  Mounted on\n");
-    stream_printf(out, "ramfs        %6s  /  (in-memory initrd)\n", human);
+    stream_printf(out, "ramfs        %6s  /  (live tree, initrd + disk snapshot)\n", human);
+    if (store_ready()) {
+        const store_info_t *s = store_info();
+        human_size(human, sizeof human, s->capacity_bytes);
+        stream_printf(out, "ata0         %6s  /  (persistent snapshot, gen %lu)\n",
+                      human, (unsigned long)s->generation);
+    } else {
+        stream_printf(out, "ata0            -  no disk attached: / is volatile\n");
+    }
     return 0;
+}
+
+static int b_sync(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)argc; (void)argv; (void)in;
+    if (!store_ready()) {
+        stream_printf(err, "sync: no ATA disk attached; the ramfs is volatile\n");
+        return 1;
+    }
+    bool ok = store_sync(true);
+    const store_info_t *s = store_info();
+    if (!ok) {
+        stream_printf(err, "sync: %s\n", s->last_error[0] ? s->last_error : "write failed");
+        return 1;
+    }
+    stream_printf(out, "sync: %lu bytes, %lu records, generation %lu, %lu ms\n",
+                  (unsigned long)s->bytes, (unsigned long)s->records,
+                  (unsigned long)s->generation, (unsigned long)s->sync_ms);
+    return 0;
+}
+
+static int b_store(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)argc; (void)argv; (void)in; (void)err;
+    const store_info_t *s = store_info();
+    if (!store_ready()) {
+        stream_printf(out, "store: no ATA disk (ramfs only, nothing survives a reboot)\n");
+        return 0;
+    }
+    const ata_info_t *a = ata_info();
+    stream_printf(out, "store: /dev/ata0  %s\n", a->model);
+    stream_printf(out, "  capacity   %lu KiB (%lu sectors)\n",
+                  (unsigned long)(s->capacity_bytes / 1024), (unsigned long)s->sectors);
+    stream_printf(out, "  snapshot   %lu bytes, %lu records, generation %lu, slot %c\n",
+                  (unsigned long)s->bytes, (unsigned long)s->records,
+                  (unsigned long)s->generation, s->slot ? 'B' : 'A');
+    stream_printf(out, "  free       %lu KiB\n", (unsigned long)(store_free_bytes() / 1024));
+    stream_printf(out, "  syncs      %lu writes, last %lu ms (%s)\n",
+                  (unsigned long)s->writes, (unsigned long)s->sync_ms,
+                  s->last_ok ? "ok" : s->last_error);
+    stream_printf(out, "  mutated    %lu filesystem operations since boot\n",
+                  (unsigned long)fs_changes());
+    return 0;
+}
+
+/* --------------------------------------------------------------- network */
+
+static int mask_from_prefix(const char *s, uint8_t out[4]) {
+    char *end = NULL;
+    long p = strtol(s, &end, 10);
+    if (end == s || *end || p < 0 || p > 32) return -1;
+    for (int i = 0; i < 4; i++) {
+        int bits = (int)p - i * 8;
+        out[i] = bits >= 8 ? 255 : bits <= 0 ? 0 : (uint8_t)(0xFFu << (8 - bits));
+    }
+    return 0;
+}
+
+static void print_ip_config(stream_t *out) {
+    const net_info_t *n = net_info();
+    char ip[20], mask[20], gw[20];
+    net_format_ip(ip, sizeof ip, n->ip);
+    net_format_ip(mask, sizeof mask, n->mask);
+    net_format_ip(gw, sizeof gw, n->gw);
+    stream_printf(out, "ip: %s/%s via %s (%s)\n", ip, mask, gw, n->dhcp_state);
+}
+
+static int b_ip(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    if (argc < 2 || !strcmp(argv[1], "status")) { net_status(out); return 0; }
+    if (!strcmp(argv[1], "dhcp")) {
+        stream_printf(out, "dhcp: requesting a lease...\n");
+        bool ok = net_dhcp();
+        if (!ok) {
+            stream_printf(err, "dhcp: no lease (%s)\n", net_info()->dhcp_state);
+            return 1;
+        }
+        print_ip_config(out);
+        return 0;
+    }
+    if (!strcmp(argv[1], "set")) {
+        if (argc < 4) {
+            stream_printf(err, "usage: ip set ADDRESS[/PREFIX] GATEWAY\n");
+            return 2;
+        }
+        char addr[40];
+        strncpy(addr, argv[2], sizeof addr - 1);
+        addr[sizeof addr - 1] = 0;
+        char *slash = strchr(addr, '/');
+        uint8_t ip[4], mask[4] = { 255, 255, 255, 0 }, gw[4];
+        if (slash) {
+            *slash = 0;
+            if (mask_from_prefix(slash + 1, mask) < 0) {
+                stream_printf(err, "ip: bad prefix length\n");
+                return 2;
+            }
+        }
+        if (!net_parse_ip(addr, ip) || !net_parse_ip(argv[3], gw)) {
+            stream_printf(err, "ip: bad address\n");
+            return 2;
+        }
+        if (!net_set_static(ip, mask, gw)) {
+            stream_printf(err, "ip: no network adapter\n");
+            return 1;
+        }
+        print_ip_config(out);
+        return 0;
+    }
+    if (!strcmp(argv[1], "dns")) {
+        uint8_t dns[4];
+        if (argc < 3 || !net_parse_ip(argv[2], dns)) {
+            stream_printf(err, "usage: ip dns ADDRESS\n");
+            return 2;
+        }
+        net_set_dns(dns);
+        stream_printf(out, "dns: %s\n", argv[2]);
+        return 0;
+    }
+    if (!strcmp(argv[1], "fw")) {
+        if (argc < 4) {
+            stream_printf(err, "usage: ip fw inbound|outbound|icmp on|off\n");
+            return 2;
+        }
+        bool on = !strcmp(argv[3], "on") || !strcmp(argv[3], "block") ||
+                  !strcmp(argv[3], "blocked");
+        const net_info_t *n = net_info();
+        if (!strcmp(argv[2], "inbound")) net_set_firewall(on, n->firewall_icmp);
+        else if (!strcmp(argv[2], "icmp")) net_set_firewall(n->firewall_in, on);
+        else if (!strcmp(argv[2], "outbound") || !strcmp(argv[2], "out"))
+            net_set_firewall_out(on);
+        else {
+            stream_printf(err, "usage: ip fw inbound|outbound|icmp on|off\n");
+            return 2;
+        }
+        stream_printf(out, "firewall: inbound %s, icmp %s, outbound %s\n",
+                      net_info()->firewall_in ? "blocked" : "open",
+                      net_info()->firewall_icmp ? "blocked" : "allowed",
+                      net_info()->firewall_out ? "blocked" : "open");
+        return 0;
+    }
+    stream_printf(err, "usage: ip [status|dhcp|set ADDR[/N] GW|dns ADDR|fw inbound|outbound|icmp on|off]\n");
+    return 2;
+}
+
+static int b_ping(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    if (argc < 2) {
+        stream_printf(err, "usage: ping HOST [COUNT]\n");
+        return 2;
+    }
+    uint8_t ip[4];
+    if (!net_parse_ip(argv[1], ip) && net_resolve(argv[1], ip, 3000) < 0) {
+        stream_printf(err, "ping: cannot resolve %s\n", argv[1]);
+        return 1;
+    }
+    int count = argc > 2 ? (int)strtol(argv[2], NULL, 10) : 4;
+    int replies = net_ping(ip, count, NULL, out);
+    return replies > 0 ? 0 : 1;
+}
+
+static int b_http(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    const char *sub = argc > 1 ? argv[1] : "status";
+    if (!strcmp(sub, "get")) {
+        if (argc < 3) {
+            stream_printf(err, "usage: http get URL\n");
+            return 2;
+        }
+        static char body[8192];
+        size_t len = 0;
+        int status = 0;
+        char ct[48] = { 0 };
+        if (http_fetch(argv[2], body, sizeof body, &len, &status, ct, sizeof ct) < 0) {
+            stream_printf(err, "http: request failed\n");
+            return 1;
+        }
+        stream_printf(out, "HTTP %d, %lu bytes", status, (unsigned long)len);
+        if (ct[0]) stream_printf(out, ", %s", ct);
+        stream_printf(out, "\n");
+        if (len) {
+            stream_write(out, body, len);
+            if (body[len - 1] != '\n') stream_write(out, "\n", 1);
+        }
+        return 0;
+    }
+    if (!strcmp(sub, "serve")) {
+        uint16_t port = argc > 2 ? (uint16_t)strtol(argv[2], NULL, 10) : 8080;
+        const char *root = argc > 3 ? argv[3] : "/home/user/www";
+        if (http_server_start(port, root) < 0) {
+            stream_printf(err, "http: cannot listen (no adapter or port in use)\n");
+            return 1;
+        }
+        uint16_t bound = 0;
+        http_server_running(&bound);
+        stream_printf(out, "http: serving %s on port %u\n", http_server_root(), bound);
+        return 0;
+    }
+    if (!strcmp(sub, "stop")) {
+        http_server_stop();
+        stream_printf(out, "http: server stopped\n");
+        return 0;
+    }
+    if (!strcmp(sub, "root")) {
+        if (argc < 3) {
+            stream_printf(out, "http root: %s\n", http_server_root());
+            return 0;
+        }
+        http_server_set_root(argv[2]);
+        stream_printf(out, "http root: %s\n", http_server_root());
+        return 0;
+    }
+    if (!strcmp(sub, "status")) { net_status(out); return 0; }
+    stream_printf(err, "usage: http get URL | serve [PORT] [ROOT] | stop | root [DIR]\n");
+    return 2;
+}
+
+static int b_netstat(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)argc; (void)argv; (void)in; (void)err;
+    net_status(out);
+    return 0;
+}
+
+static int b_app(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    const char *sub = argc > 1 ? argv[1] : "list";
+    if (!strcmp(sub, "list") || !strcmp(sub, "status")) {
+        apps_status(out);
+        return 0;
+    }
+    if (!strcmp(sub, "install")) {
+        if (argc < 3) { stream_printf(err, "usage: app install FILE\n"); return 2; }
+        return apps_install(argv[2], out, err);
+    }
+    if (!strcmp(sub, "import")) {
+        fs_node *dir = fs_lookup("/home/user/import");
+        if (!dir || dir->type != FS_DIR) {
+            stream_printf(err, "app: no host inbox at /home/user/import\n"
+                               "  start QEMU with -fw_cfg name=opt/spiral/apps,file=apps.tar\n");
+            return 1;
+        }
+        int total = 0, ok = 0;
+        for (fs_node *c = dir->children; c; c = c->next) {
+            if (c->type != FS_FILE) continue;
+            total++;
+            char path[160];
+            ksnprintf(path, sizeof path, "/home/user/import/%s", c->name);
+            if (apps_install(path, out, err) == 0) ok++;
+        }
+        if (!total) {
+            stream_printf(err, "app: the host inbox is empty\n");
+            return 1;
+        }
+        stream_printf(out, "import: %d of %d file%s installed\n", ok, total,
+                      total == 1 ? "" : "s");
+        return ok == total ? 0 : 1;
+    }
+    if (!strcmp(sub, "remove") || !strcmp(sub, "uninstall") || !strcmp(sub, "rm")) {
+        if (argc < 3) { stream_printf(err, "usage: app remove NAME\n"); return 2; }
+        return apps_remove(argv[2], out, err);
+    }
+    if (!strcmp(sub, "run")) {
+        if (argc < 3) { stream_printf(err, "usage: app run NAME [args...]\n"); return 2; }
+        return apps_run(argv[2], argc - 3, argv + 3, in, out, err);
+    }
+    if (!strcmp(sub, "info")) {
+        if (argc < 3) { stream_printf(err, "usage: app info NAME\n"); return 2; }
+        const app_entry_t *e = apps_find(argv[2]);
+        if (!e) { stream_printf(err, "app: %s: not installed\n", argv[2]); return 1; }
+        stream_printf(out, "%s (%s)\n  exec     %s\n  platform %s\n  runner   %s\n",
+                      e->name, e->slug, e->exec, e->platform,
+                      e->runnable ? e->runner : "none (inspect only)");
+        if (e->note[0]) stream_printf(out, "  note     %s\n", e->note);
+        return 0;
+    }
+    stream_printf(err, "app: unknown subcommand '%s' (list, install, run, remove, info)\n", sub);
+    return 2;
 }
 
 static int b_file(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
@@ -1076,7 +1375,11 @@ static int b_date(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
 
 static int b_mount(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in; (void)err;
-    stream_printf(out, "ramfs on / type ramfs (embedded initrd, read-only source)\n");
+    stream_printf(out, "ramfs on / type ramfs (live tree; initrd is the boot seed)\n");
+    if (store_ready())
+        stream_printf(out, "ata0 on / type spiral-store (two-slot snapshot, crc32)\n");
+    else
+        stream_printf(out, "ata0 not mounted (no ATA disk)\n");
     return 0;
 }
 

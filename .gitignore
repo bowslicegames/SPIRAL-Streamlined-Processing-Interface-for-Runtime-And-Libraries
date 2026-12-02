@@ -10,3 +10,6 @@ __pycache__/
 iso-root/
 serial.log
 SHA256SUMS
+
+# Default writable ATA disk created by `make disk` (contains user data).
+spiral-disk.img

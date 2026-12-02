@@ -17,12 +17,13 @@ Three words are used precisely here:
 | Linux | ELF64 x86_64, static | `linux-elf` | **runs** (syscall subset) |
 | Windows | PE32+ x86_64 | `windows-pe` | **runs** (Win32 subset) |
 | macOS | Mach-O 64 x86_64 | `darwin-macho` | **runs** (BSD syscall subset) |
-| iOS | Mach-O 64 **ARM64** | — | **inspects** (no ARM64 execution) |
+| iOS / iPadOS | Mach-O 64 **ARM64** | — | **inspects** (no ARM64 execution) |
 | Android | APK / DEX (Dalvik) | `android-dex` | **runs** (DEX VM subset) |
 | Samsung (phones) | Android APK | `android-dex` | **runs** via the APK path |
 | Samsung (Tizen) | TPK / WGT | `tizen-container` | **inspects** |
 | Debian/Ubuntu | `.deb` | `package` | **inspects** (ar + control) |
 | Fedora/RHEL/SUSE | `.rpm` | `package` | **inspects** (header) |
+| Spiral package | manifest + binary under `/apps` | `app install` | **runs** if the payload is a runnable format |
 | Generic | ZIP | `none` | **inspects** |
 
 ## Linux
@@ -57,8 +58,21 @@ Notes:
 * `/bin/hello` and `/bin/fault` are genuine static ELF64 programs built from
   `user/hello.c` and `user/fault.c` with no libc.
 
+**Networking:** the socket ABI is implemented on top of the same stack the
+Network window uses: `socket` (AF_INET, SOCK_STREAM/SOCK_DGRAM), `connect`,
+`accept`, `bind`, `listen`, `sendto`, `recvfrom`, `shutdown`, `getsockname`,
+`getpeername` and `setsockopt`/`getsockopt` (accepted, no options modelled).
+Sockets are blocking; `poll`, `select`, `epoll` and non-blocking mode are not
+implemented, and there is no `getaddrinfo`/resolver library, so a program must
+resolve names itself (or connect to a literal address). A timed-out blocking
+`read`/`write` returns `-EAGAIN`; `shutdown` sends FIN and keeps the descriptor
+open (the read half is not closed separately). Connections to `127.0.0.1` or
+the machine's own address are delivered locally. No IPv6, raw sockets,
+`sendmsg`/`recvmsg` scatter-gather or `socketpair`.
+
 **Not supported:** 32-bit ELF, ARM64 ELF, shared libraries, threads, signals
-with handlers, `io_uring`, `epoll`, networking sockets.
+with handlers, `io_uring`, `epoll`, `poll`/`select`, non-blocking sockets,
+IPv6, raw sockets and TLS.
 
 ## Windows
 
@@ -98,15 +112,17 @@ and jumps to the entry; there is no dyld.
 **Not supported:** dyld/dylibs, Objective-C runtime, Cocoa/AppKit, code
 signing, ARM64, universal ("fat") binaries beyond classification.
 
-## iOS
+## iOS and iPadOS
 
-iOS application binaries are **ARM64** Mach-O images that depend on UIKit, dyld
-and the iOS security model. Spiral has no ARM64 execution mode, no iOS
-frameworks and no code-signing support, so iOS binaries are **inspected and
-classified, not run**. Saying otherwise would be false.
+iOS and iPadOS application binaries are **ARM64** Mach-O images that depend on
+UIKit, dyld and the platform security model. Spiral has no ARM64 execution
+mode, no iOS frameworks and no code-signing support, so they are **inspected
+and classified, not run**. Saying otherwise would be false.
 
 What does work: an x86_64 Mach-O built against the BSD syscall subset runs
-through the Darwin personality (the same path as macOS).
+through the Darwin personality (the same path as macOS). An ARM64 iOS binary
+can be installed with `app install`; it is catalogued and listed in the
+launcher with an `INFO` badge and a note that it cannot be executed.
 
 ## Android
 
@@ -143,22 +159,56 @@ Samsung Galaxy phones run Android, so the Android APK path above applies.
 Tizen packages (`.tpk`, `.wgt`) are recognised, their metadata is reported, and
 they are **not executed** — there is no Tizen runtime (EFL, Web app framework).
 
-## Packages
+## Installing and running packages
 
-`.deb` and `.rpm` files are identified by magic and described (archive/header
-type, payload hints). They are **not installed**: Spiral's filesystem is an
-in-memory ramfs populated from the initrd, with no block device or package
-database.
+`app install FILE` is Spiral's native package path. It identifies the binary,
+copies it to `/apps/<slug>/`, writes an `app.conf` manifest (name, platform,
+runner, runnable flag) and commits the filesystem to the disk store:
+
+```
+conch:/ app install /bin/hello.exe
+installed Hello: PE32+ (Windows (x86_64)) -> /apps/hello/hello.exe
+  saved to disk
+conch:/ app run hello
+hello from a Windows PE32+ binary (imports bound by Spiral)
+```
+
+`app list`, `app info NAME` and `app remove NAME` manage the registry; the
+desktop launcher shows each package with a `RUN` or `INFO` badge. Installation
+persists when an ATA disk is attached; without one, `/apps` is RAM-only. The
+registry holds up to 32 packages, each binary up to 4 MiB.
+
+To bring a file from the host, publish a tar through QEMU's fw_cfg device:
+
+```sh
+tar -C /path/to/apps -cf /tmp/apps.tar hello.exe tool.elf
+make run-disk APPS_TAR=/tmp/apps.tar
+conch:/ app run tool
+```
+
+The boot copies `opt/spiral/apps` into `/home/user/import` (2 MiB blob limit)
+and installs its executable top-level files; `app import` re-scans them. This is a host-to-guest transfer,
+not a Windows/macOS filesystem driver.
+
+The installer copies one self-contained binary. It does not resolve
+dependencies, run install scripts, unpack `.deb`/`.rpm` payloads, check
+signatures or update packages.
+
+Those distro packages are identified by magic and described (archive/header
+type, payload hints) but **not installed**: Spiral has no dpkg/rpm database,
+no shell script sandbox, no dynamic linker and no distro libraries. Installing
+one would produce a binary that could not run.
 
 ## What will not work (and why)
 
 | You might try | Result |
 |---|---|
-| `chrome`, `firefox`, `photoshop.exe` | rejected: needs DLLs/GUI/network stack |
+| `chrome`, `firefox`, `photoshop.exe` | rejected: needs DLLs, a GUI stack and TLS |
 | a dynamically linked Linux binary | rejected: no dynamic linker |
 | `app.ipa` / an ARM64 iOS app | inspected: no ARM64 mode, no UIKit |
 | a Google Play APK with native libs | rejected: no JNI/native execution |
-| `apt install`, `rpm -i` | not supported: no disk, no package manager |
+| `apt install`, `rpm -i` | not supported: no distro package format, dependencies or dynamic linker |
+| `app install ./tool.exe` | supported if it imports only Spiral's Win32 subset |
 | Docker containers | not supported: no namespaces/cgroups |
 
 The value here is architectural: a single small kernel that can host several

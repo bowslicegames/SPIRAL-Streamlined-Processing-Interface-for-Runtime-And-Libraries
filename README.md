@@ -5,24 +5,27 @@ shell, and a set of personality layers that run foreign binaries in ring 3.**
 
 Spiral OS is written from scratch: its own Multiboot stage 1, long-mode entry,
 GDT/TSS, IDT, interrupt controllers, page-table management, heap, ramfs, system
-call entry, process isolation, four binary personalities and a shell. There is
+call entry, process isolation, four binary personalities, a windowed desktop,
+persistent disk storage, an application registry and a shell. There is
 no Linux kernel, no Windows NT executive and no XNU underneath. The Linux ELF
 test payloads are built from `user/hello.c` and `user/fault.c`; the PE, Mach-O
 and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (193988 bytes)
+image: build/spiral.elf (247556 bytes)
 [ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: QEMU Virtual CPU version 2.5+
-[ ok ] heap 4032 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 51200 bytes -> ramfs, 11 files
+[ ok ] heap 4020 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 61440 bytes -> ramfs, 18 files
+[ .. ] no ATA disk: ramfs only, /home is volatile
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
-[ ok ] sections: console fs input graphics shell desktop personas
+[ ok ] applications: 5 installed under /apps, 5 built in
+[ ok ] sections: console fs storage input graphics shell desktop personas
 [ ok ] desktop: 1024x768x32 bochs-vbe, mouse + keyboard + touch
-[ ok ] conch shell ready, boot complete at 2 ms
+[ ok ] conch shell ready, boot complete at 3 ms
 ```
 
 ## Is this a Linux distribution?
@@ -95,44 +98,92 @@ survived-fault:139
 
 A longer transcript is in [docs/DEMO.txt](docs/DEMO.txt).
 
-## Desktop, input and soft reboot
+## Desktop, input and persistent storage
 
 When a linear framebuffer is available (a Multiboot one, or QEMU's stdvga
-through Bochs VBE) the kernel hands the screen to a small compositor: a panel
-with the shell, a system monitor and a sections window, plus the conch
-terminal in a window that still mirrors every line to COM1. It runs at
-1024x768x32, has no back buffer, paints only dirty rectangles, and updates the
-terminal one text row at a time. An idle desktop repaints only its clock and
-status text, a few frames per second.
+through Bochs VBE) the kernel hands the screen to a window manager: a 40 px
+bottom taskbar, seven overlapping windows (Terminal, Files, Editor, System,
+Sections, Network, Browser), an application launcher, movable/maximisable/
+minimisable windows, toasts and an on-screen keyboard. The terminal still mirrors every line to
+COM1. It runs at 1024x768x32, has no back buffer, paints only dirty
+rectangles, skips windows outside the damaged area, and updates terminal text
+one row at a time. A thousand idle presents produce zero frames.
 
-* **Mouse and keyboard.** PS/2 keyboard and IntelliMouse (wheel) on IRQ1 and
-  IRQ12. Both interrupts feed one 8042 byte dispatcher, and the 1 kHz timer
-  drains a pending byte, so an unread mouse packet can never block the
-  keyboard. Typing always goes to the terminal, whichever window was clicked
-  last.
-* **Touchscreen.** An absolute digitizer on COM2 speaking
-  `T <x> <y> <state> [pressure]`, with `x`/`y` scaled 0..32767 across the
-  screen and `state` 1=down, 0=up, 2=move (`R` resets the digitizer). A tap
-  clicks, a drag moves, a still long press (>700 ms) emits a right-button click
-  (no context menu yet), and
-  `F1` — or the `Kbd` panel button — opens an on-screen QWERTY keyboard for
-  touch-only machines.
-* **Soft reboot.** The kernel is split into restartable sections — `console`,
-  `fs`, `input`, `graphics`, `shell`, `desktop`, `personas` — each with the
-  same `start()` function the boot used. `softboot <section>` quiesces one
-  section and starts it again while everything else keeps running;
-  `softboot rolling` bounces all seven one at a time. Nothing resets, the PIT
-  keeps ticking, and the compositor keeps painting between sections. `core`
-  (paging, heap, PIC/PIT) is listed but not restartable, and says so.
+* **Windows.** Drag a title bar to move a window; double-click it to maximise
+  or restore. The title buttons minimise, maximise and close. Clicking any
+  window raises and focuses it, and the keyboard follows that focus (`F2`–`F8`
+  open Terminal, Sections, System, Files, Editor, Network and Browser).
+* **Launcher and apps.** `APPS` opens a searchable tile grid containing the
+  seven built-ins and every installed package (up to 32). The card shows 16
+  tiles at 1024x768 and pages with the arrow keys; the footer shows the visible
+  range. `RUN` means the package can be executed here, `INFO` means catalogued
+  only; clicking a runnable tile runs it. See
+  [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+* **Files and Editor.** Files starts in `/home/user`, sorts directories first,
+  navigates with Up/Home/New, runs executable files and opens text in the
+  editor. Its second row creates folders, deletes the selected item and
+  installs an app bundle, so package management does not need the shell. The
+  editor loads up to 16 KiB, saves with `Ctrl+S`, and reports whether the save
+  reached the disk.
+* **Network and Browser.** An e1000 driver and a small IPv4 stack (ARP, ICMP,
+  UDP, TCP, DHCP, DNS, HTTP) run entirely by polling from idle time. The
+  Network window shows the adapter, address, gateway/DNS, traffic and open
+  sockets, and edits all of them: renew DHCP, set a static address/prefix and
+  gateway, set the resolver, toggle the inbound, outbound and ICMP firewall, ping a host,
+  start/stop the file server and see its hit count. The Browser window fetches
+  `http://` pages, renders them as wrapped text with clickable links, keeps
+  back/forward history and scrolls with the wheel. The machine can reach its
+  own address and `127.0.0.1` through a loopback path, so the Browser can open
+  the server it ships with and local programs can use local services. The same
+  stack backs the Linux socket ABI (`socket`, `connect`, `accept`, `bind`,
+  `listen`, `sendto`, `recvfrom`, `getsockname`, `getpeername`, `shutdown`).
+  Files can rename a file and uninstall a package from `/apps`; System offers
+  `Restart` and `Power off`. IPv6, HTTPS/TLS, raw sockets and a DHCP server are
+  **not** implemented.
+* **Persistent storage.** An ATA PIO driver (primary master, LBA28/48) backs a
+  two-slot whole-tree snapshot store with header and payload CRC32s. The
+  newest valid slot replaces the initrd tree at boot in one detached restore
+  and is authoritative:
+  files deleted before the snapshot stay deleted instead of reappearing from
+  the initrd. The desktop commits 2.5 seconds after the last filesystem
+  change; `Ctrl+S`, `app install` and the shell's `sync` commit immediately.
+  If a file cannot be represented (over 4 MiB or a path beyond the snapshot
+  limit), the commit fails loudly instead of publishing a snapshot that omits
+  it; the store's addressable capacity is 4 GiB. A boot restore is transactional;
+  a failed restore blocks writes until reboot rather than publishing a partial
+  tree. With no disk the system boots
+  normally and says `/home is volatile`. Details and the exact failure model
+  are in [docs/DESKTOP.md](docs/DESKTOP.md).
+* **Packages.** `app install FILE` copies a runnable ELF/PE/Mach-O/APK into
+  `/apps/<slug>`, writes its manifest and commits the snapshot; `app list`,
+  `app info`, `app run` and `app remove` manage it. To bring files in from the
+  host, publish a tar with QEMU; its packages are installed at boot (see below). `.deb` and
+  `.rpm` are still inspected, not installed, and ARM64 iOS/iPadOS apps are
+  catalogued but not run.
+* **Mouse, keyboard and touch.** PS/2 keyboard and IntelliMouse (wheel) on
+  IRQ1/IRQ12 share one 8042 dispatcher, with the 1 kHz timer draining pending
+  bytes so a mouse packet cannot block the keyboard. An absolute digitizer on
+  COM2 speaks `T <x> <y> <state> [pressure]`; a tap clicks, a drag moves, a
+  long press (>700 ms) emits a right click, and `F1`/`Kbd` opens the on-screen
+  QWERTY keyboard.
+* **Soft reboot.** Nine restartable sections — `console`, `fs`, `storage`,
+  `network`, `input`, `graphics`, `shell`, `desktop`, `personas` — each have
+  the same `start()` the boot used. `softboot <section>` restarts one while
+  everything else runs; `softboot rolling` bounces all nine. `core` is listed but not
+  restartable and says so.
 
-Verified on QEMU 8.2.2 with a VNC display client: clicking the `input` row in
-the sections window restarted it in about 0.3 ms (`softboot: input restarted
-in 312 us`), and keyboard and mouse still worked afterwards; a rolling restart
-brought all seven sections back without a machine reset; a COM2 tap on the
-on-screen keyboard typed `q` into the terminal and a touch on its `Enter` key
-submitted the line. The protocol, the section table and the exact test
-procedure are in [docs/DESKTOP.md](docs/DESKTOP.md). There is no package or
-update format yet: `softboot fs` re-imports the image the machine booted with.
+Measured on QEMU 8.2.2 with five windows open: a full 1024x768 repaint is
+23.1 ms, a 180x60 dirty rectangle 1.18 ms, and 1000 idle presents 0 frames. The
+whole kernel, shell, desktop, terminal grid and editor use 85 KiB of kernel
+heap (88 KiB peak) and two 4 KiB frames; the allocators are fixed at 4 MiB of
+heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
+persistence, the editor's save toast, taskbar/launcher hit tests, minimising
+and restoring from the taskbar, and a Windows PE package installed through
+`app install` were exercised across reboots; `make test` reports 41/41 and
+`make test-net` exercises DHCP, ping, outbound HTTP, the Linux socket ABI and
+the inbound HTTP server in one boot. The
+exact procedures and the things **not** verified (real VNC input, real touch
+or ATA hardware, power loss) are listed in [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Build and run
 
@@ -144,7 +195,14 @@ host's `-m64`.
 make            # build build/spiral.elf
 make run        # boot it, serial console on stdio (Ctrl-A X to quit)
 make gui        # boot it with a graphical window (VNC, SDL, GTK, Cocoa...)
+make disk       # create spiral-disk.img (32 MiB, once; survives make clean)
+make run-disk   # serial machine with the persistent disk
+make gui-disk   # graphical desktop with the persistent disk
+make run-disk APPS_TAR=/host/apps.tar   # plus a host app inbox
 make test       # build with the in-kernel self-test and run headlessly
+make test-storage # boot twice on a fresh disk: deep path + deletion survival
+make test-restore # a validating but failing snapshot must not damage the tree
+make test-net     # DHCP, ping, HTTP in/out and the socket ABI in one boot
 make clean
 ```
 
@@ -164,7 +222,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 34/34
+SELFTEST: PASS 41/41
 selftest: PASS
 ```
 
@@ -179,9 +237,9 @@ that the `Release ISO` workflow builds and boot-tests from CD-ROM.
 ## The shell: conch
 
 A from-scratch shell with quoting, variables, globbing, pipelines, redirection,
-`&&`/`||`/`;` lists, history, tab completion, and 48 builtins
+`&&`/`||`/`;` lists, history, tab completion, and 51 builtins
 (`ls`, `cat`, `grep`, `wc`, `tree`, `ps`, `mem`, `file`, `compat`, `run`,
-`bench`, `selftest`, `softboot`, `desktop`, ...). It also runs foreign
+`bench`, `selftest`, `softboot`, `desktop`, `sync`, `store`, `app`, ...). It also runs foreign
 executables directly:
 
 ```
@@ -208,11 +266,30 @@ See [docs/SHELL.md](docs/SHELL.md) for the full reference.
 * **Personalities.** ELF64, PE32+, Mach-O 64 and DEX each have a loader. Foreign
   code executes with user/supervisor page bits in ring 3; the kernel never maps
   itself user-accessible.
-* **Filesystem.** A ramfs populated from an embedded ustar initrd; streams unify
-  files, pipes, the console and a null sink.
+* **Filesystem and storage.** A ramfs populated from an embedded ustar initrd;
+  streams unify files, pipes, the console and a null sink. A polled ATA PIO
+  driver and a two-slot CRC32-checked snapshot store persist the tree, and the
+  app registry installs runnable foreign binaries under `/apps`.
 * **DEX VM.** A real DEX parser (header, string/type/proto/field/method tables,
   class_data, code items) and a Dalvik interpreter for integer arithmetic,
   branches, method calls and `System.out.println`.
+
+### Bringing an app in from the host
+
+QEMU's `fw_cfg` device carries a host tar into the guest without a host
+filesystem driver:
+
+```sh
+tar -C /path/to/apps -cf /tmp/apps.tar hello.exe tool.elf
+make run-disk APPS_TAR=/tmp/apps.tar
+# the boot installs hello; at conch:
+app run hello
+```
+
+The inbox is `/home/user/import`; each top-level regular file is passed to
+`app install` at boot, so it appears in the desktop launcher immediately.
+`app import` re-scans the inbox if you add files later. The blob is capped at 2 MiB. Installation is
+a normal package install, so it commits the snapshot.
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -229,15 +306,20 @@ and **inspects**. In short:
   applications need ntdll/kernel32/user32 and DLL loading, which do not exist yet.
 * **macOS** — Mach-O x86_64 programs using raw BSD syscalls run. dyld, Objective-C
   and Cocoa do not exist here.
-* **iOS** — ARM64 Mach-O app binaries are recognised and classified, but not
-  executed: there is no ARM64 execution mode and no UIKit. This is inspection,
-  not compatibility.
+* **iOS / iPadOS** — ARM64 Mach-O app binaries are recognised and classified,
+  but not executed: there is no ARM64 execution mode and no UIKit. This is
+  inspection, not compatibility.
 * **Android** — APKs with stored `classes.dex` run through the DEX VM subset
   (no JNI, no native libraries, no Android framework UI).
 * **Samsung** — Samsung phones run Android, so the APK path applies. Tizen
   TPK/WGT packages are inspected, not executed.
-* **Packages** — `.deb` and `.rpm` are identified and described; they are not
-  installed.
+* **Packages** — `.deb` and `.rpm` are identified and described but not
+  installed. `app install` handles Spiral's own package directory: it copies a
+  runnable binary into `/apps/<slug>`, records its format and runner, and
+  persists it; there is no dependency resolution. A host tar published with
+  `-fw_cfg name=opt/spiral/apps,file=apps.tar` is unpacked into
+  `/home/user/import` at boot, and executable top-level files are installed
+  automatically; `app import` re-scans the inbox.
 
 This is a small, readable system that demonstrates the *architecture* of
 cross-format compatibility. It is not a drop-in replacement for the operating
@@ -257,17 +339,21 @@ kernel/          the kernel and shell
   elf.c pe.c macho.c dex.c   personalities
   syscall.c win32.c          syscall dispatch and Win32 shim
   fs.c           ramfs, initrd unpacking, streams and pipes
+  ata.c          polled ATA PIO driver (primary master, LBA28/48)
+  fwcfg.c        QEMU fw_cfg host inbox -> /home/user/import
+  store.c        two-slot CRC32 snapshot store over ATA
+  apps.c         /apps registry, install/remove/run, package manifests
   shell.c        conch
   input.c        PS/2 keyboard/mouse, COM2 touch digitizer, event queue
   gfx.c          framebuffer probe, primitives, 8x8 text, pointer saves
-  desktop.c      compositor, window manager, terminal window, sections UI
+  desktop.c      window manager, launcher, Files, Editor, taskbar, OSK
   subsys.c       restartable sections and the soft-reboot engine
   font8x8.c      public-domain 8x8 VGA glyphs
   selftest.c     in-kernel test suite
   compat.c       format identification and the compatibility matrix
 user/            freestanding Linux-ABI test programs
-tools/           mkpe.py, mkmacho.py, mkdex.py, mkinitrd.py
-initrd/          files baked into the ramfs
+tools/           mkpe.py, mkmacho.py, mkdex.py, mkios.py, mkinitrd.py
+initrd/          files baked into the ramfs, including apps/*/app.conf
 scripts/         qemu.sh, test.sh
 docs/            architecture, compatibility, design, desktop, shell, demo transcript
 ```
@@ -276,26 +362,28 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 1. **One kernel, many ABIs.** Compatibility is a property of the process
    personality, not of a second kernel or a user-space emulator.
-2. **Small and legible.** The whole image is just under 190 KiB (193,988
-   bytes) and boots in milliseconds; every subsystem fits in a file you can
-   read in one sitting.
+2. **Small and legible.** The whole image is 247,556 bytes and boots in
+   milliseconds; every subsystem fits in a file you can read in one sitting.
+   Fixed allocators cap the runtime at 4 MiB of heap, 8 MiB of frames and a
+   ~3 MiB framebuffer.
 3. **Fail soft.** A bad foreign binary must never take the machine down: faults
    become exit status 139, not a panic.
 4. **No pretend.** Anything not implemented returns `-ENOSYS` and is reported;
    the `compat` and `file` commands tell the truth about what will run.
 5. **Restart in place.** A section can be bounced without resetting the
    machine, so rebuilding one subsystem does not cost the others their state;
-   the rest of the system keeps running and the UI keeps painting. (The
-   package/update format that would drive this does not exist yet.)
+   the rest of the system keeps running and the UI keeps painting. Package
+   installation exists; OS update/rollback images do not.
 6. **A quiet screen.** The compositor has no back buffer: it paints dirty
    rectangles only, the terminal updates one text row per change, and the
    pointer saves and restores the rectangle it covers. The only periodic work
-   is the clock and status text at 1–2 Hz — never a full repaint.
+   is the clock and status text at 1–2 Hz; idle presents are O(1) and produce
+   no frame at all.
 
 ## Roadmap
 
-The honest gaps, in rough priority order: a block device and a real filesystem,
-ELF dynamic linking, a PE DLL loader, ARM64 execution for iOS/Android native
-code, SMP, networking, GPU acceleration and mode setting beyond Bochs VBE,
-per-process page tables, and a capability-based security model. None of these
-are claimed today.
+The honest gaps, in rough priority order: a journaling filesystem with
+partitions and multiple disks, ELF dynamic linking, a PE DLL loader, ARM64
+execution for iOS/Android native code, SMP, HTTPS/TLS, IPv6, a graphics stack
+(GPU acceleration and mode setting beyond Bochs VBE), per-process page tables,
+and a capability-based security model. None of these are claimed today.

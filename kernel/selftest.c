@@ -5,6 +5,9 @@
 #include "compat.h"
 #include "desktop.h"
 #include "subsys.h"
+#include "store.h"
+#include "apps.h"
+#include "net.h"
 
 static int pass_count, fail_count;
 
@@ -106,6 +109,24 @@ int selftest_run(bool verbose) {
     capture("cat /tmp/app.txt", out, sizeof out);
     check(has(out, "one") && has(out, "two"), "shell: append redirection", ">> appends");
 
+    fs_node *rn = NULL;
+    bool renamed = fs_create("/tmp/rename-src.txt", &rn) == 0 && rn &&
+                   (rn->mode = 0755, true) &&
+                   fs_write(rn, 0, "rename", 6) == 6 &&
+                   fs_rename("/tmp/rename-src.txt", "/tmp/rename-dst.txt") == 0 &&
+                   !fs_lookup("/tmp/rename-src.txt");
+    char rbuf[8] = { 0 };
+    fs_node *rdst = renamed ? fs_lookup("/tmp/rename-dst.txt") : NULL;
+    if (rdst) fs_read(rdst, 0, rbuf, 6);
+    check(renamed && !strcmp(rbuf, "rename") && rdst && rdst->mode == 0755,
+          "fs: rename file", "copy then unlink, mode preserved");
+    fs_unlink("/tmp/rename-dst.txt");
+    fs_mkdir_p("/tmp/rename-dir-a");
+    bool moved_dir = fs_rename("/tmp/rename-dir-a", "/tmp/rename-dir-b") == 0 &&
+                     fs_lookup("/tmp/rename-dir-b") && !fs_lookup("/tmp/rename-dir-a");
+    check(moved_dir, "fs: rename empty folder", "directory move");
+    fs_unlink("/tmp/rename-dir-b");
+
     capture("echo keep > /tmp/touch.txt; touch /tmp/touch.txt", out, sizeof out);
     capture("wc -c /tmp/touch.txt", out, sizeof out);
     check(has(out, "5"), "shell: touch preserves data", "touch does not truncate");
@@ -178,12 +199,40 @@ int selftest_run(bool verbose) {
     st = capture("compat", out, sizeof out);
     check(st == 0 && has(out, "COMPATIBILITY LAYER"), "compatibility matrix", "platform matrix");
 
+    st = capture("app list", out, sizeof out);
+    check(st == 0 && has(out, "linux-demo") && has(out, "windows-demo") &&
+          has(out, "android-demo") && has(out, "inspect only"),
+          "app registry", "bundled releases + inspect-only entry");
+
+    st = capture("app run ios-demo", out, sizeof out);
+    check(st == 1 && has(out, "not executed"), "app run: inspect-only",
+          "arm64 iOS image refused, not mis-loaded");
+
+    st = capture("app install /bin/hello", out, sizeof out);
+    bool installed = st == 0 && has(out, "installed");
+    check(installed, "app install", "copy + manifest + registry refresh");
+    if (installed) {
+        st = capture("app run hello", out, sizeof out);
+        check(st == 0 && has(out, "Linux ELF64"), "app run: installed package",
+              "launched through the linux persona");
+        capture("app remove hello", out, sizeof out);
+        check(fs_lookup("/apps/hello") == NULL, "app remove", "/apps/hello removed");
+    }
+
+    st = capture("store", out, sizeof out);
+    check(st == 0 && has(out, "store:"), "persistent store status",
+          store_ready() ? "ATA disk present" : "no disk: ramfs only") ;
+
+    int nfails = net_selftest(stream_console());
+    check(nfails == 0, "network: parsers and sockets",
+          "checksums, ipv4, DNS names, URLs, HTTP, chunking");
+
     st = capture("help", out, sizeof out);
     check(st == 0 && has(out, "compat") && has(out, "selftest"), "shell help index", "builtin table");
 
     st = capture("softboot list", out, sizeof out);
     check(st == 0 && has(out, "graphics") && has(out, "core"),
-          "soft reboot: section registry", "8 sections listed");
+          "soft reboot: section registry", "9 restartable sections listed");
 
     st = capture("softboot input", out, sizeof out);
     check(st == 0 && has(out, "restarted"), "soft reboot: one section", "input bounced alone");
@@ -200,7 +249,7 @@ int selftest_run(bool verbose) {
     check(st == 0 && has(out, "desktop:"), "desktop: status", "framebuffer and windows");
 
     if (desktop_active()) {
-        int dfails = desktop_selftest(stream_null());
+        int dfails = desktop_selftest(stream_console());
         check(dfails == 0, "desktop: framebuffer and input",
               "pixel write/read, panel hit test, on-screen keyboard");
     }

@@ -42,6 +42,11 @@ typedef long off_t;
 #define ESPIPE   29
 #define EMFILE   24
 #define ENAMETOOLONG 36
+#define EAGAIN    11
+#define EOPNOTSUPP 95
+#define ENETUNREACH 101
+#define ENOTCONN 107
+#define ECONNREFUSED 111
 #define ENOEXEC_UNKNOWN 1000
 
 /* ---------------------------------------------------------------- string */
@@ -210,6 +215,7 @@ typedef enum {
     IN_CTRL_E,
     IN_CTRL_K,
     IN_CTRL_L,
+    IN_CTRL_S,
     IN_CTRL_U,
     IN_CTRL_W,
     IN_EOF,
@@ -218,6 +224,10 @@ typedef enum {
     IN_F2,
     IN_F3,
     IN_F4,
+    IN_F5,
+    IN_F6,
+    IN_F7,
+    IN_F8,
     IN_F12,
 } in_event_type;
 

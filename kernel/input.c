@@ -15,6 +15,7 @@
  */
 #include "kernel.h"
 #include "gfx.h"
+#include "net.h"
 
 #define INPUT_QUEUE   512
 #define POINTER_QUEUE 64
@@ -109,6 +110,7 @@ in_event input_get(void) {
     in_event ev;
     for (;;) {
         if (input_poll_event(&ev)) return ev;
+        net_poll();     /* DHCP, TCP timers and the HTTP server run while idle */
         if (cpu_flags() & 0x200) cpu_hlt();
         else cpu_relax();
     }
@@ -525,6 +527,10 @@ static void keyboard_byte(uint8_t sc) {
     if (code == 0x3C) { input_push_event(IN_F2, 0); return; }
     if (code == 0x3D) { input_push_event(IN_F3, 0); return; }
     if (code == 0x3E) { input_push_event(IN_F4, 0); return; }
+    if (code == 0x3F) { input_push_event(IN_F5, 0); return; }
+    if (code == 0x40) { input_push_event(IN_F6, 0); return; }
+    if (code == 0x41) { input_push_event(IN_F7, 0); return; }
+    if (code == 0x42) { input_push_event(IN_F8, 0); return; }
     if (code == 0x58) { input_push_event(IN_F12, 0); return; }
     if (code == 0x1C) { input_push_event(IN_ENTER, '\n'); return; }
     if (code == 0x0E) { input_push_event(IN_BACKSPACE, 0); return; }
@@ -538,6 +544,7 @@ static void keyboard_byte(uint8_t sc) {
         case 0x12: input_push_event(IN_CTRL_E, 0); return;
         case 0x25: input_push_event(IN_CTRL_K, 0); return;
         case 0x26: input_push_event(IN_CTRL_L, 0); return;
+        case 0x1F: input_push_event(IN_CTRL_S, 0); return;
         case 0x16: input_push_event(IN_CTRL_U, 0); return;
         case 0x11: input_push_event(IN_CTRL_W, 0); return;
         case 0x17:
@@ -634,6 +641,7 @@ void input_poll_serial(void) {
         case 0x05: input_push_event(IN_CTRL_E, 0); break;
         case 0x0B: input_push_event(IN_CTRL_K, 0); break;
         case 0x0C: input_push_event(IN_CTRL_L, 0); break;
+        case 0x13: input_push_event(IN_CTRL_S, 0); break;
         case 0x15: input_push_event(IN_CTRL_U, 0); break;
         case 0x17: input_push_event(IN_CTRL_W, 0); break;
         default:

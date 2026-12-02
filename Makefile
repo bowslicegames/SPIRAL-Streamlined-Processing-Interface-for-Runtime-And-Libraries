@@ -16,7 +16,7 @@ CFLAGS  += -m64 -std=gnu11 -O2 -g \
            -fno-stack-protector -fno-asynchronous-unwind-tables \
            -fno-unwind-tables -mgeneral-regs-only -mno-red-zone \
            -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
-           -I kernel/include $(CFLAGS_EXTRA)
+           -I kernel/include -MMD -MP $(CFLAGS_EXTRA)
 ASFLAGS := -m64 -g
 
 USER_CFLAGS := -m64 -O2 -g -ffreestanding -fno-builtin -nostdlib -static \
@@ -25,6 +25,7 @@ USER_CFLAGS := -m64 -O2 -g -ffreestanding -fno-builtin -nostdlib -static \
 
 KSRCS   := $(sort $(wildcard kernel/*.c))
 KOBJS   := $(patsubst kernel/%.c,$(BUILD)/%.o,$(KSRCS))
+KDEPS   := $(KOBJS:.o=.d)
 
 ROOT     := $(BUILD)/root
 INITRD   := $(BUILD)/initrd.tar
@@ -36,14 +37,17 @@ IMAGE    := $(BUILD)/spiral.elf
 
 OBJS64  := $(BUILD)/boot64.o $(BUILD)/isr.o $(KOBJS) $(INITROBJ)
 
-STATIC_SRC := $(sort $(wildcard initrd/*/*))
+STATIC_SRC := $(sort $(shell find initrd -type f))
 STATIC_DST := $(patsubst initrd/%,$(ROOT)/%,$(STATIC_SRC))
-USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault \
-              $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk
+USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/socktest \
+              $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
+              $(ROOT)/apps/ios-demo/hello-ios
 
-.PHONY: all run test clean user initrd
+.PHONY: all run run-disk disk gui gui-disk test test-storage test-restore test-net clean user initrd
 
 all: $(IMAGE)
+
+-include $(KDEPS)
 
 $(BUILD):
 	@mkdir -p $(BUILD)
@@ -67,6 +71,10 @@ $(ROOT)/bin/fault: user/fault.c user/start.S | $(BUILD)
 	@mkdir -p $(ROOT)/bin
 	$(CC) $(USER_CFLAGS) user/start.S user/fault.c -o $@ -Wl,-e,_start
 
+$(ROOT)/bin/socktest: user/socktest.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/socktest.c -o $@ -Wl,-e,_start
+
 $(ROOT)/bin/hello.exe: tools/mkpe.py | $(BUILD)
 	@mkdir -p $(ROOT)/bin
 	$(PYTHON) tools/mkpe.py $@
@@ -78,6 +86,10 @@ $(ROOT)/bin/hello.macho: tools/mkmacho.py | $(BUILD)
 $(ROOT)/apps/hello.apk: tools/mkdex.py | $(BUILD)
 	@mkdir -p $(ROOT)/apps
 	$(PYTHON) tools/mkdex.py $@
+
+$(ROOT)/apps/ios-demo/hello-ios: tools/mkios.py | $(BUILD)
+	@mkdir -p $(ROOT)/apps/ios-demo
+	$(PYTHON) tools/mkios.py $@
 
 $(ROOT)/%: initrd/% | $(BUILD)
 	@mkdir -p $(dir $@)
@@ -111,21 +123,52 @@ $(IMAGE): $(BUILD)/boot32.o $(K64OBJ) kernel/linker32.ld
 # --- developer conveniences -------------------------------------------------
 
 run: $(IMAGE)
-	scripts/qemu.sh -kernel $(IMAGE) -display none -serial stdio \
-		-no-reboot -m 256M -nic none
+	scripts/qemu.sh -kernel $(IMAGE) -display none -serial stdio $(FWCFG) \
+		-no-reboot -m 256M -nic user,model=e1000
+
+# A persistent disk for /home and installed apps.  The first run formats it
+# implicitly by writing the first snapshot; there is nothing to partition.
+# Kept outside build/ so `make clean` cannot delete user data.
+DISK ?= spiral-disk.img
+
+# `make run APPS_TAR=/host/apps.tar` publishes a host tar as the fw_cfg inbox.
+APPS_TAR ?=
+FWCFG := $(if $(APPS_TAR),-fw_cfg name=opt/spiral/apps,file=$(APPS_TAR))
+
+disk:
+	@mkdir -p $(BUILD)
+	@test -f $(DISK) || truncate -s 32M $(DISK)
+	@printf 'disk: %s (%s bytes)\n' "$(DISK)" "$$(stat -c%s $(DISK))"
+
+run-disk: $(IMAGE) disk
+	scripts/qemu.sh -kernel $(IMAGE) -drive file=$(DISK),format=raw,if=ide $(FWCFG) \
+		-display none -serial stdio -no-reboot -m 256M -nic user,model=e1000
 
 # Graphical window: uses whatever display backend this QEMU was built with.
 # `make gui TOUCH=/tmp/spiral-touch.sock` attaches a COM2 touch digitizer.
 gui: $(IMAGE)
 	@if [ -n "$(TOUCH)" ]; then \
-		scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic none -no-reboot $(GUIARGS) \
+		scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic user,model=e1000 -no-reboot $(GUIARGS) $(FWCFG) \
 			-chardev socket,id=touch,path=$(TOUCH),server=on,wait=off -serial chardev:touch; \
 	else \
-		scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic none -no-reboot $(GUIARGS); \
+		scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic user,model=e1000 -no-reboot $(GUIARGS) $(FWCFG); \
 	fi
+
+gui-disk: $(IMAGE) disk
+	scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic user,model=e1000 -no-reboot $(GUIARGS) $(FWCFG) \
+		-drive file=$(DISK),format=raw,if=ide
 
 test:
 	scripts/test.sh
+
+test-storage: $(IMAGE)
+	scripts/storage-test.sh
+
+test-restore: $(IMAGE)
+	scripts/restore-test.sh
+
+test-net: $(IMAGE)
+	scripts/net-test.sh
 
 initrd: $(INITRD)
 

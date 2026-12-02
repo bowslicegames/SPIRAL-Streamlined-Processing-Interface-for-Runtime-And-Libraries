@@ -101,7 +101,7 @@ conch:/ ls /bin/hel*
 | `cp` | copy a file |
 | `mv` | move or rename a file |
 | `tree` | recursive listing |
-| `df` | filesystem usage |
+| `df` | ramfs and disk-store usage |
 | `file` | identify binary formats and their runner |
 | `compat` | show the compatibility matrix |
 | `run` | execute a binary with its native runner |
@@ -111,7 +111,7 @@ conch:/ ls /bin/hel*
 | `uname` | system information (`-a`) |
 | `uptime` | time since boot |
 | `date` | read the CMOS clock |
-| `mount` | list mounted filesystems |
+| `mount` | list the ramfs, initrd and disk store |
 | `env` | print shell variables |
 | `set`, `export` | set variables (`NAME=VALUE`) |
 | `unset` | remove a variable |
@@ -121,8 +121,15 @@ conch:/ ls /bin/hel*
 | `syscalls` | list the implemented ABI surface |
 | `bench` | microbenchmarks |
 | `selftest` | run the kernel test suite |
+| `ip` | show or set networking: `ip dhcp`, `ip set ADDR/PREFIX GATEWAY`, `ip dns ADDR`, `ip fw inbound|outbound|icmp on|off` |
+| `ping` | `ping HOST [COUNT]` — resolves a name or takes a literal address |
+| `http` | `http get URL` or `http serve [PORT]` (serves `/home/user/www`) |
+| `netstat` | adapter state, traffic counters, firewall and open sockets |
+| `sync` | commit the ramfs to the ATA snapshot store now |
+| `store` | disk, capacity, snapshot generation, records and auto-save state |
+| `app` | `list`, `info NAME`, `install FILE`, `import`, `run NAME`, `remove NAME` |
 | `softboot` | `list` sections, restart one, or `rolling` restart all of them |
-| `desktop` | desktop `status`, `open`/`close` windows, `kbd`, `tap`, `perf`, `reset` |
+| `desktop` | desktop `status`, `open`/`close` windows, `files`, `edit`, `toast`, `kbd`, `tap`, `perf`, `reset` |
 | `clear` | clear the screen |
 | `version` | version and build stamp |
 | `exit` | leave the shell (prints how to stop the machine) |
@@ -134,15 +141,72 @@ conch:/ ls /bin/hel*
 `softboot list` prints every restartable section with its state, restart count
 and last restart time; `softboot <section>` restarts exactly that one and
 `softboot rolling` restarts all of them one at a time. The sections are
-`console`, `fs`, `input`, `graphics`, `shell`, `desktop` and `personas`;
-`core` is listed but not restartable.
+`console`, `fs`, `storage`, `network`, `input`, `graphics`, `shell`, `desktop`
+and `personas`; `core` is listed but not restartable. Restarting `storage`
+re-reads the last ATA snapshot (unsaved RAM changes are discarded) and
+rescans `/apps`; restarting `network` re-probes the NIC and starts DHCP again.
 
-`desktop status` reports the framebuffer, the window list, the pointer source
-and the keyboard/mouse/touch counters. `desktop open term|system|sections`
-and `desktop close ...` manage windows, `desktop kbd` toggles the on-screen
-keyboard, `desktop tap X Y` injects a click, `desktop perf` times 20 full
-frames, and `desktop reset` rebuilds the window manager. See
-[DESKTOP.md](DESKTOP.md).
+`desktop status` reports the framebuffer, the window list and its state, the
+pointer source and the keyboard/mouse/touch counters. `desktop open
+term|files|editor|system|sections|network|browser` and `desktop close ...`
+manage windows;
+`desktop files PATH` opens Files at a directory; `desktop edit PATH` opens a
+file in the editor; `desktop toast TEXT` shows a toast; `desktop kbd` toggles
+the on-screen keyboard; `desktop tap X Y` injects a click; `desktop perf`
+times full repaints, a 180x60 dirty rectangle and 1000 idle presents; and
+`desktop reset` rebuilds the window manager. See [DESKTOP.md](DESKTOP.md).
+
+## Storage and packages
+
+The ramfs is committed to the attached ATA disk as a two-slot, CRC-checked
+snapshot. The desktop autosaves 2.5 seconds after a change; these commands do
+it explicitly:
+
+```
+conch:/ sync
+sync: 45135 bytes, 24 records, generation 3, 14 ms
+conch:/ store
+store: /dev/ata0  QEMU HARDDISK
+  capacity   16380 KiB (65536 sectors)
+  snapshot   45135 bytes, 24 records, generation 3, slot A
+  free       16274 KiB
+  syncs      1 write, last 14 ms (ok)
+  mutated    4 filesystem operations since boot
+conch:/ app install /bin/hello.exe
+installed Hello: PE32+ (Windows (x86_64)) -> /apps/hello/hello.exe
+  saved to disk
+conch:/ app list
+apps: 8 installed under /apps
+  ...
+```
+
+Without a disk, `store` reports `no ATA disk`, `sync` prints an error and exits
+1, and `app install` still works but the package disappears on reboot.
+
+## Installing and running packages
+
+`app import` re-scans `/home/user/import`, where QEMU's
+`-fw_cfg name=opt/spiral/apps,file=apps.tar` inbox is unpacked at boot; the
+boot already installs its executable top-level files. The tar is capped at
+2 MiB; each file still goes through the normal `app install` path and is
+committed to the snapshot.
+
+`app install FILE` copies one self-contained binary into `/apps/<slug>/`, writes
+its `app.conf` manifest and commits the store. `app run NAME` executes it through
+its personality, and the desktop launcher lists it with a `RUN` badge (or
+`INFO` for catalogue-only formats such as ARM64 iOS). `app remove NAME` deletes
+the directory recursively. The registry is a directory scan at boot, so no
+separate database is needed.
+
+```
+conch:/ app install /bin/hello.exe
+conch:/ app run hello
+hello from a Windows PE32+ binary (imports bound by Spiral)
+```
+
+There are no dependencies, signatures or upgrades; `.deb` and `.rpm` are still
+inspection-only. A file over 4 MiB makes `sync` fail with a message instead of
+silently leaving it out of the snapshot. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Running programs
 

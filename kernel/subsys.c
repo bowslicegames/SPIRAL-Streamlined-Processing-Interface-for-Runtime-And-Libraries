@@ -28,7 +28,11 @@
 #include "gfx.h"
 #include "proc.h"
 #include "shell.h"
+#include "fwcfg.h"
 #include "desktop.h"
+#include "store.h"
+#include "apps.h"
+#include "net.h"
 
 extern const uint8_t _binary_initrd_tar_start[];
 extern const uint8_t _binary_initrd_tar_end[];
@@ -56,6 +60,52 @@ void fs_start(void) {
 static bool start_fs(void) {
     fs_start();
     return fs_lookup("/etc/motd") != NULL;
+}
+
+/* A home directory with something in it: the Files app needs somewhere to
+ * start, and the Editor needs a real file to demonstrate saving. */
+static void seed_home(void) {
+    fs_mkdir_p("/home/user");
+    if (fs_lookup("/home/user/welcome.txt")) return;
+    fs_node *f = NULL;
+    if (fs_create("/home/user/welcome.txt", &f) < 0 || !f) return;
+    static const char text[] =
+        "Welcome to Spiral OS.\n"
+        "\n"
+        "This file lives on the ATA disk, not in the boot image.  Edit it in\n"
+        "the Editor window and press Ctrl+S: the store writes a new snapshot\n"
+        "and this text is still here after a reboot.\n"
+        "\n"
+        "From conch you can do the same thing:\n"
+        "  echo hello > /home/user/notes.txt\n"
+        "  sync\n"
+        "\n"
+        "Applications install with:  app install /path/to/binary\n";
+    fs_write(f, 0, text, sizeof text - 1);
+}
+
+/* Storage is a section of its own: a restart re-probes the ATA channel and
+ * reloads the newest saved snapshot over the live tree. */
+static bool start_storage(void) {
+    store_init();
+    apps_init();
+    seed_home();
+    fwcfg_import();
+    apps_init();
+    return true;
+}
+
+/* The network section owns the adapter, the socket table and the built-in
+ * HTTP server.  A restart drops every connection and re-probes PCI. */
+static void stop_network(void) {
+    http_server_stop();
+    net_init();
+}
+
+static bool start_network(void) {
+    http_server_stop();
+    net_init();
+    return true;    /* a machine without an e1000 is still a working system */
 }
 
 static bool start_input(void) {
@@ -97,6 +147,10 @@ static const subsys_t sections[] = {
       false, true, start_console, NULL },
     { "fs", "initrd and ramfs", "re-imports the boot image over the live tree",
       false, false, start_fs, NULL },
+    { "storage", "persistent disk store", "reloads the newest saved snapshot from the ATA disk",
+      false, false, start_storage, NULL },
+    { "network", "ethernet and TCP/IP", "reinitialises the adapter and drops every socket",
+      false, false, start_network, stop_network },
     { "input", "keyboard, mouse, touch", "re-runs device setup, clears input state",
       false, false, start_input, input_shutdown },
     { "graphics", "framebuffer and compositor", "repaints the screen and re-centers the pointer",

@@ -42,7 +42,7 @@ Sets a 128 KiB stack, loads the GDT/TSS through `arch_load_gdt`, clears the BSS
 ```
 serial + console -> arch (GDT, IDT, PIC, PIT 1 kHz) -> mm (heap, frames)
 -> proc (syscall MSRs, process table) -> fs (ramfs) -> initrd unpack
--> input -> compat -> shell
+-> storage (ATA, snapshot load, /apps scan) -> input -> compat -> shell
 ```
 
 Then either the self-test (`SPIRAL_SELFTEST`) or the `conch` prompt.
@@ -208,29 +208,53 @@ sandbox for this persona.
 * The initrd is a ustar archive embedded in the kernel image
   (`_binary_initrd_tar_start/_end`) and unpacked into a ramfs tree at boot.
 * `fs_node` supports files and directories, create/unlink/truncate/read/write,
-  path resolution relative to `cwd`.
+  path resolution relative to `cwd`, and a change counter used by autosave.
 * `stream_t` abstracts files, pipes (64 KiB to start, growing to 4 MiB), the console, and null
   sinks. Builtins and processes write through streams, which is what makes
   `cmd > file`, `cmd | cmd` and captures in the self-test work uniformly.
+* **Persistent store.** `ata.c` drives the primary-master ATA disk with polled
+  PIO (IDENTIFY, LBA28 and LBA48, flush; LBA48 is used whenever advertised).
+  `fwcfg.c` reads QEMU's host-published tar into `/home/user/import`.
+  `store.c` keeps a 512-byte
+  `SPIRALFS` superblock in sectors 0/1 and two independent snapshot slots from
+  sector 16, each a stream of `RECR` records (type, path, length, bytes) ended
+  by `END!`. A commit serialises the ramfs, writes the inactive slot, flushes,
+  reads it back, checks the payload CRC32 and publishes a header with a new
+  generation; boot validates both slots, builds the newest valid one in a
+  detached tree and swaps it in only after every record succeeds. Later
+  storage restarts apply in place and prune unseen nodes. `store_sync()` is
+  called by `sync`, `Ctrl+S` in the editor and
+  `app install`; the desktop autosaves 2.5 s after `fs_changes()` moves. A
+  file over 4 MiB or a path beyond the snapshot limit makes the commit fail
+  rather than publish an incomplete snapshot; capacity is capped at 4 GiB.
+* **Apps.** `apps.c` scans `/apps/*/app.conf` at boot. `app install FILE`
+  identifies the binary, copies it to `/apps/<slug>/`, writes the manifest and
+  commits; `app run` hands the payload to `proc_run`, so the normal personality
+  dispatch applies. `app import` applies the same path to files in
+  `/home/user/import`. The registry holds 32 packages; there is no dependency
+  or signature model.
 
 ## 8. Shell (`kernel/shell.c`)
 
 Tokenizer (quotes, escapes, `$VAR`, `${VAR}`, `$?`, `$PWD`, `$0`, `$$`),
 glob expansion (`*`, `?`) against the ramfs, pipeline construction, redirection
 (`>`, `>>`, `<`), `;` / `&&` / `||` lists, aliases (recursion-limited), history
-and line editing with completion. 48 builtins plus external execution through
+and line editing with completion. 51 builtins plus external execution through
 `proc_run`. See [SHELL.md](SHELL.md).
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 34 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 41 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, shell echo,
 pipeline, redirection, globbing, `&&`, `||`, variables, each of the four
 personalities, input redirection, fault isolation, binary identification, the compatibility matrix,
-the help index, the soft-reboot registry (single restart, rolling restart,
-shell survival through a restart), the desktop and its window state, the
-desktop's own framebuffer/panel/on-screen-keyboard checks, and a final heap
-consistency check. `scripts/test.sh` builds with
+the help index, the app registry (built-in manifests, inspect-only iOS,
+install/run/remove of a temporary package), the store (header/payload CRC and
+generation), the soft-reboot registry (single restart, rolling restart, shell
+survival through a restart), the network stack's parsers and socket table,
+the desktop and its window state, the desktop's own framebuffer/taskbar/
+Files/editor/launcher/on-screen-keyboard checks, and a final heap consistency
+check. `scripts/test.sh` builds with
 `-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
 `SELFTEST: PASS`.
 
@@ -245,11 +269,12 @@ reached through the kernel's 2 MiB pages. `gfx.c` provides clipped fills,
 lines, rounded frames, 8x8 text from `font8x8.c`, and save/restore of the
 small rectangle under the pointer.
 
-`desktop.c` owns the screen: a 28 px panel, three windows (terminal, system,
-sections), title-bar dragging, focus, an on-screen keyboard and the pointer.
-There is no back buffer and no timer-driven repaint: every change marks
-dirty rectangles, and `desktop_present` returns immediately when none are
-pending. The terminal window is a `STREAM_WINDOW` stream that also mirrors
+`desktop.c` owns the screen: a 40 px bottom taskbar, seven windows
+(Terminal, Files, Editor, System, Sections, Network, Browser), a searchable launcher, title-bar
+dragging with minimise/maximise/close, focus, toasts, an on-screen keyboard
+and the pointer. There is no back buffer and no timer-driven repaint: every
+change marks dirty rectangles, `desktop_present` returns immediately when none
+are pending, and windows outside the damaged rectangle are skipped. The terminal window is a `STREAM_WINDOW` stream that also mirrors
 its output to COM1, so a headless serial session sees the same lines.
 
 ### Input
@@ -266,10 +291,45 @@ same pointer path as the mouse.
 
 `subsys.c` holds the section table: id, description, `start()`, optional
 `quiesce()`, and a `core` flag. Restarting a section detaches the old state
-and replays the same `start()` the boot used. `softboot <id>`, the sections
+and replays the same `start()` the boot used. `softboot <id>`, the Sections
 window and `softboot rolling` all go through `subsys_restart`, which records
 the duration (TSC), the restart count and the last result per section.
 `softboot rolling` pumps input and the compositor for 50 ms three times
 between sections, so the machine keeps serving while the restart walks the
 table. `core` (paging, heap, PIC/PIT) has no start path and is reported as
 not restartable rather than pretended. See [DESKTOP.md](DESKTOP.md).
+
+## 11. Networking
+
+`net.c`, `net_sock.c` and `net_http.c` are one IPv4 stack behind an e1000
+driver. The PCI function's MMIO BAR is mapped through a PML4 window at
+`0xFFFF900000000000`; RX/TX descriptor rings live in the identity-mapped
+kernel area and the NIC is polled, never interrupt-driven.
+
+* **Link and network layers.** ARP with a small cache, IPv4 send/receive with
+  header checksum verification, ICMP echo (the `ping` builtin and window),
+  UDP and a stop-and-wait TCP (one 1400-byte segment in flight, 4 KiB
+  windows). TCP states are closed, syn-sent, syn-received, established,
+  fin-wait, close-wait, last-ack and listen; retransmission is timer-driven
+  with six attempts.
+* **Configuration.** DHCP starts asynchronously at boot: `net_init` probes the
+  NIC and broadcasts DISCOVER, and every `net_poll` advances the lease. Static
+  addressing, gateway, resolver and the three firewall switches are runtime
+  settings shared by the shell, the Network window and the syscall layer.
+* **Sockets.** A bounded table of 12 sockets with per-socket RX buffers, a UDP
+  queue, stable ids and blocking send/receive calls that pump `net_poll`.
+* **DNS and HTTP.** A minimal A-record resolver reads up to 253 characters,
+  encodes labels, and parses compressed replies. `http_fetch` accepts `http://`
+  URLs, sends GET with Host/Connection, parses status, headers, Content-Length
+  and chunked bodies, and caps the body at its caller's buffer. The HTTP server
+  accepts on one port, serves files under `/home/user/www` with MIME types,
+  directory `index.html`, `404`, `405` and connection-close semantics, one
+  request at a time.
+* **Without a NIC.** `net_ready()` is false, sockets refuse allocation, the
+  Network window says so, and the rest of the machine works unchanged. The
+  self-test runs under `-nic none` and checks that path as well.
+
+Everything that waits occupies the same cooperative context: the shell's
+`input_get`, `desktop_tick` and the blocking socket calls all call `net_poll`,
+so DHCP completes at the prompt and the HTTP server answers while no command is
+running. There is no separate network thread.
