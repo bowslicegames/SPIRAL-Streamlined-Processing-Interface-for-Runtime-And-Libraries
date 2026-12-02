@@ -3,6 +3,7 @@ name: Release ISO
 # Builds the bootable Spiral OS ISO and attaches it to a GitHub Release.
 #
 #   * push a tag such as v0.2.0      -> builds and publishes a release for it
+#   * push to main                   -> republishes the rolling latest-iso release
 #   * Actions -> Release ISO -> Run workflow -> any tag name
 #
 # This file has to be on the default branch before "Run workflow" appears;
@@ -14,6 +15,8 @@ name: Release ISO
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -57,8 +60,12 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             tag="$INPUT_TAG"
-          else
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
+          else
+            # A push to main keeps one rolling release whose tag is moved to the
+            # commit the ISO was built from.
+            tag="latest-iso"
           fi
           # No leading dash: '$tag' is passed to gh as a positional argument,
           # and '-x' would be read as a flag instead of the tag name.
@@ -68,7 +75,11 @@ jobs:
               exit 1
               ;;
           esac
-          version="${tag#v}"
+          if [ "$tag" = "latest-iso" ]; then
+            version="latest"
+          else
+            version="${tag#v}"
+          fi
           if [ -z "$version" ]; then
             echo "::error::tag '$tag' has no version after the leading v"
             exit 1
@@ -180,9 +191,13 @@ jobs:
 
               qemu-system-x86_64 -cdrom ${iso} -m 256M
 
-          The serial console (add -serial stdio) ends with:
+          The serial console (add -serial stdio) reaches:
 
               [ ok ] conch shell ready, boot complete at ...
+
+          and the session then ends when 'halt' is typed at the conch prompt:
+
+              System halted.
 
           Limits:
 
@@ -216,6 +231,12 @@ jobs:
 
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "release $tag already exists; replacing its assets"
+            if [ "$tag" = "latest-iso" ]; then
+              # The rolling release follows main, so its tag moves to this
+              # commit; a versioned tag is never moved.
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+                -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            fi
             gh release upload "$tag" "$iso" SHA256SUMS --clobber
             # --draft=false also publishes a release left behind as a draft by
             # an interrupted `gh release create` (it uploads, then publishes).
