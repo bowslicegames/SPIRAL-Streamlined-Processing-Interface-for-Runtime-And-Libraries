@@ -165,9 +165,13 @@ SELFTEST: PASS 34/34
 selftest: PASS
 ```
 
-QEMU's `-kernel` refuses this image (it is a 32-bit Multiboot ELF that contains
-a 64-bit blob), so the build produces `build/spiral.elf` directly and
-`scripts/qemu.sh` runs it as a Multiboot kernel.
+`build/spiral.elf` is a 32-bit Multiboot 1 ELF that carries the 64-bit kernel
+as an embedded blob, so it is not a Linux `bzImage`: whatever loads it must be
+a Multiboot loader that enters the 32-bit stage 1, which then switches to long
+mode. QEMU's `-kernel` is one of those loaders, and `make run`/`make gui` use
+it through `scripts/qemu.sh`; GRUB is the other, so `grub-mkrescue` (which
+needs `xorriso` and `grub-pc-bin`) packs the same ELF into the bootable ISO
+that the `Release ISO` workflow builds and boot-tests from CD-ROM.
 
 ## The shell: conch
 
