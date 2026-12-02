@@ -673,7 +673,8 @@ int proc_wait(int pid, int *status, bool nohang) {
             if (q->parent == p && q->state != PROC_FREE && q->state != PROC_ZOMBIE)
                 live = true;
         }
-        if (!live || nohang) return nohang ? 0 : -ECHILD;
+        if (!live) return -ECHILD;
+        if (nohang) return 0;
 
         p->state = PROC_WAITING;
         if (cpu_saveland(&p->wait_ctx) != 0) {

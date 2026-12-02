@@ -261,7 +261,7 @@ and line editing with completion. 51 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 52 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 53 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of

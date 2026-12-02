@@ -179,7 +179,7 @@ heap (260 KiB peak) and four 4 KiB frames; the allocators are fixed at 4 MiB of
 heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
-`app install` were exercised across reboots; `make test` reports 52/52 and
+`app install` were exercised across reboots; `make test` reports 53/53 and
 `make test-net` exercises DHCP, ping, outbound HTTP, the Linux socket ABI and
 the inbound HTTP server in one boot. The
 exact procedures and the things **not** verified (real VNC input, real touch
@@ -225,7 +225,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 52/52
+SELFTEST: PASS 53/53
 selftest: PASS
 ```
 

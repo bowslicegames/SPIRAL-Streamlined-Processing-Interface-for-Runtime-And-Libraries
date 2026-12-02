@@ -10,7 +10,7 @@ sections behind the Sections window.
 ```
 +------------------------------------------------------------------+
 | [T] Terminal                                     _  []  x        |
-|  Spiral OS 1.0.1 desktop                                          |
+|  Spiral OS 1.0.2 desktop                                          |
 |  conch:/ _                                    +----------------+  |
 |                                               | Files          |  |
 |                                               | Up Home New    |  |
@@ -404,7 +404,7 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 52/52`, including the framebuffer
+2. `make test` reports `SELFTEST: PASS 53/53`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
    count, launcher tile click and on-screen keyboard checks.
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and
@@ -439,9 +439,9 @@ input (the tests used monitor `sendkey`, mouse moves and synthetic taps), real
 touchscreen hardware, real ATA hardware, power-loss behaviour, USB input, a
 GPU, multi-touch, gestures beyond tap/drag/long-press, sound, restarting
 `core`, real Ethernet hardware, IPv6, HTTPS and simultaneous inbound
-connections (the server accepts one at a time). The release
-ISO/CD boot was not exercised locally because `grub-mkrescue`, `grub-file` and
-`xorriso` are not installed here; QEMU's `-kernel` path is what the tests use.
+connections (the server accepts one at a time). The release workflow builds
+the ISO and boot-tests it under QEMU from CD-ROM (BIOS); the local desktop
+tests use QEMU's `-kernel` path.
 
 ## Limitations
 

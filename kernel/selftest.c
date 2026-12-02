@@ -204,6 +204,10 @@ int selftest_run(bool verbose) {
     check(st == 0 && has(out, "C") && has(out, "W7"),
           "blocking wait4", "parent waits and receives child status 7");
 
+    int wait_status = 0;
+    st = proc_wait(-1, &wait_status, true);
+    check(st == -ECHILD, "wait4 WNOHANG", "no child returns -ECHILD");
+
     st = capture("run /bin/hello", out, sizeof out);
     check(st == 0 && has(out, "Linux ELF64"), "process recovery",
           "a fresh process runs after a kernel-access fault");
