@@ -1,4 +1,4 @@
-Spiral OS 0.1.0 - demo transcript
+Spiral OS 0.2.0 - demo transcript
 QEMU 8.2.2, x86_64, 256 MiB, no network. Prompts and echoed keystrokes are
 cleaned up for readability; the output is from real runs of this build.
 
@@ -8,8 +8,8 @@ cleaned up for readability; the output is from real runs of this build.
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: QEMU Virtual CPU version 2.5+
-[ ok ] heap 4020 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 61440 bytes -> ramfs, 18 files
+[ ok ] heap 3988 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 81920 bytes -> ramfs, 19 files
 [ .. ] no ATA disk: ramfs only, /home is volatile
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in
@@ -18,7 +18,7 @@ cleaned up for readability; the output is from real runs of this build.
 [ ok ] conch shell ready, boot complete at 3 ms
 
 conch:/ uname -a
-Spiral spiral 0.1.0 x86_64 multiboot1/long-mode conch
+Spiral spiral 0.2.0 x86_64 multiboot1/long-mode conch
 conch:/ run /bin/hello
 hello from a real Linux ELF64 binary
   pid=100 uid=0 argc=1
@@ -55,8 +55,8 @@ conch:/ mem
 
 ======================== boot with a 32 MiB ATA disk ======================
 
-[ ok ] heap 4020 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 61440 bytes -> ramfs, 18 files
+[ ok ] heap 3988 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 81920 bytes -> ramfs, 19 files
 [ ok ] disk /dev/ata0: QEMU HARDDISK, 32 MiB, snapshot gen 2 (26 files)
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in

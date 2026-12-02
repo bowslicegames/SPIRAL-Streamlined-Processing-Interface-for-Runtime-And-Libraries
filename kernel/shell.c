@@ -1328,7 +1328,7 @@ static int b_free(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
 static int b_uname(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)in; (void)err;
     bool all = argc > 1 && !strcmp(argv[1], "-a");
-    if (all) stream_printf(out, "Spiral spiral 0.1.0 x86_64 multiboot1/long-mode conch\n");
+    if (all) stream_printf(out, "Spiral spiral 0.2.0 x86_64 multiboot1/long-mode conch\n");
     else stream_printf(out, "Spiral\n");
     return 0;
 }

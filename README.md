@@ -13,13 +13,13 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (247556 bytes)
+image: build/spiral.elf (325616 bytes)
 [ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: QEMU Virtual CPU version 2.5+
-[ ok ] heap 4020 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 61440 bytes -> ramfs, 18 files
+[ ok ] heap 3988 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 81920 bytes -> ramfs, 19 files
 [ .. ] no ATA disk: ramfs only, /home is volatile
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in
@@ -179,7 +179,7 @@ heap (88 KiB peak) and two 4 KiB frames; the allocators are fixed at 4 MiB of
 heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
-`app install` were exercised across reboots; `make test` reports 41/41 and
+`app install` were exercised across reboots; `make test` reports 43/43 and
 `make test-net` exercises DHCP, ping, outbound HTTP, the Linux socket ABI and
 the inbound HTTP server in one boot. The
 exact procedures and the things **not** verified (real VNC input, real touch
@@ -208,8 +208,11 @@ make clean
 
 Pushing a `v*` tag (or running the `Release ISO` workflow by hand) builds the
 bootable ISO, boots it from CD-ROM in QEMU, and attaches it to a GitHub
-release; a push to `main` does the same and replaces the rolling `latest-iso`
-release, whose asset is `spiral-os-latest.iso`. To boot a published image:
+release. A push to `main` builds the version in `kernel/include/kernel.h` and
+publishes it as `spiral v<version> iso`, creating its tag if needed; bump
+`SPIRAL_VERSION` before pushing so an existing release is never overwritten.
+The pre-versioned rolling release is kept as `spiral v0.1.0 iso`. To boot a
+published image:
 
 ```sh
 qemu-system-x86_64 -cdrom spiral-os-<version>.iso -m 256M
@@ -222,7 +225,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 41/41
+SELFTEST: PASS 43/43
 selftest: PASS
 ```
 

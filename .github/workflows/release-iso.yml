@@ -2,9 +2,9 @@ name: Release ISO
 
 # Builds the bootable Spiral OS ISO and attaches it to a GitHub Release.
 #
-#   * push a tag such as v0.2.0      -> builds and publishes a release for it
-#   * push to main                   -> republishes the rolling latest-iso release
-#   * Actions -> Release ISO -> Run workflow -> any tag name
+#   * push a tag such as v0.2.0      -> builds and publishes that release
+#   * push to main                   -> publishes the SPIRAL_VERSION in kernel.h
+#   * Actions -> Release ISO -> Run workflow -> any version tag
 #
 # This file has to be on the default branch before "Run workflow" appears;
 # a tag push runs the copy that is present in the tagged commit.
@@ -63,9 +63,14 @@ jobs:
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
           else
-            # A push to main keeps one rolling release whose tag is moved to the
-            # commit the ISO was built from.
-            tag="latest-iso"
+            # A push to main publishes the version declared by the kernel, so a
+            # release always corresponds to an explicit SPIRAL_VERSION bump.
+            version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/kernel.h)"
+            if [ -z "$version" ]; then
+              echo "::error::could not read SPIRAL_VERSION from kernel/include/kernel.h"
+              exit 1
+            fi
+            tag="v$version"
           fi
           # No leading dash: '$tag' is passed to gh as a positional argument,
           # and '-x' would be read as a flag instead of the tag name.
@@ -75,11 +80,7 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$tag" = "latest-iso" ]; then
-            version="latest"
-          else
-            version="${tag#v}"
-          fi
+          version="${tag#v}"
           if [ -z "$version" ]; then
             echo "::error::tag '$tag' has no version after the leading v"
             exit 1
@@ -216,11 +217,11 @@ jobs:
           version="${{ steps.tag.outputs.version }}"
           iso="${{ steps.iso.outputs.iso }}"
 
-          # A tag push always builds the tagged commit. A hand-run workflow must
-          # not replace another commit's release: gh ignores --target when the
-          # tag already exists, and the branch below would then upload this
-          # commit's ISO over the released one.
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+          # A tag push always builds the tagged commit. A main push or a hand-run
+          # workflow must not replace another commit's release: gh ignores
+          # --target when the tag already exists, and the branch below would then
+          # upload this commit's ISO over the released one.
+          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF_TYPE" != "tag" ]; then
             tagged="$(git ls-remote --tags origin "refs/tags/$tag^{}" 2>/dev/null | cut -f1 || true)"
             [ -n "$tagged" ] || tagged="$(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null | cut -f1 || true)"
             if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
@@ -229,23 +230,27 @@ jobs:
             fi
           fi
 
+          # Keep the pre-versioned rolling release as the 0.1.0 release. This is
+          # idempotent, and the old tag itself is left in place.
+          if gh release view latest-iso >/dev/null 2>&1; then
+            old_title="$(gh release view latest-iso --json name --jq .name)"
+            if [ "$old_title" != "spiral v0.1.0 iso" ]; then
+              gh release edit latest-iso --title "spiral v0.1.0 iso"
+              echo "renamed latest-iso release to spiral v0.1.0 iso"
+            fi
+          fi
+
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "release $tag already exists; replacing its assets"
-            if [ "$tag" = "latest-iso" ]; then
-              # The rolling release follows main, so its tag moves to this
-              # commit; a versioned tag is never moved.
-              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
-                -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            fi
             gh release upload "$tag" "$iso" SHA256SUMS --clobber
             # --draft=false also publishes a release left behind as a draft by
             # an interrupted `gh release create` (it uploads, then publishes).
-            gh release edit "$tag" --title "Spiral OS $version" \
+            gh release edit "$tag" --title "spiral v${version} iso" \
               --notes-file RELEASE_NOTES.md --draft=false
           else
             gh release create "$tag" "$iso" SHA256SUMS \
               --target "$GITHUB_SHA" \
-              --title "Spiral OS $version" \
+              --title "spiral v${version} iso" \
               --notes-file RELEASE_NOTES.md
           fi
 
