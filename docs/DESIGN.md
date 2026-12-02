@@ -213,7 +213,7 @@ Recorded because they shaped the design:
 
 ## Roadmap to "better than the big three" (not claimed today)
 
-1. SMP scheduling, kernel threads, priorities and blocking `wait`.
+1. SMP scheduling, kernel threads and priorities.
 2. A journaling filesystem with partitions, multiple disks and fine-grained
    metadata, replacing whole-tree snapshots.
 3. ELF dynamic linking, a PE DLL loader and package dependencies.

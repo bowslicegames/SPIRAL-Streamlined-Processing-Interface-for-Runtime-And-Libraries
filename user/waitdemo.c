@@ -19,7 +19,7 @@ int main(void) {
     }
     int status = 0;
     long got = syscall6(61, -1, (long)&status, 0, 0, 0, 0); /* wait4 */
-    char mark[3] = { 'W', (char)('0' + (status & 0xF)), '\n' };
+    char mark[3] = { 'W', (char)('0' + ((status >> 8) & 0xF)), '\n' };
     syscall6(1, 1, (long)mark, sizeof mark, 0, 0, 0);
     return got > 0 ? 0 : 1;
 }

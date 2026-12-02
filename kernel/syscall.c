@@ -302,8 +302,11 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 61: { /* wait4 */
         if (a1 && !user_range_writable(a1, 4)) return -EFAULT;
         int status = 0;
-        int got = proc_wait((int)a0, &status);
-        if (got > 0 && a1 && user_copy_to(a1, &status, 4) < 0) return -EFAULT;
+        int got = proc_wait((int)a0, &status, (a2 & 1) != 0);
+        if (got > 0) {
+            int wstatus = (status & 0xFF) << 8; /* POSIX WEXITSTATUS encoding */
+            if (a1 && user_copy_to(a1, &wstatus, 4) < 0) return -EFAULT;
+        }
         return got;
     }
     case 63: { /* uname */

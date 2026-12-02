@@ -98,7 +98,7 @@ int  proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
 void proc_exit(int code) __attribute__((noreturn));
 void proc_timer_tick(regs_t *r);
 int  proc_fork(void);
-int  proc_wait(int pid, int *status);
+int  proc_wait(int pid, int *status, bool nohang);
 extern uint64_t syscall_saved_rip, syscall_saved_rsp;
 extern uint64_t syscall_saved_rbx, syscall_saved_rbp;
 extern uint64_t syscall_saved_r12, syscall_saved_r13, syscall_saved_r14, syscall_saved_r15;

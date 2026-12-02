@@ -44,8 +44,9 @@ clock_gettime getrandom futex rseq prlimit64 rt_sigaction rt_sigprocmask
 Notes:
 
 * `fork` is implemented with a page-by-page address-space copy and a 16-slot
-  round-robin timer scheduler. `wait4` blocks and reaps a zombie child with its
-  exit status. `clone` with shared memory and threads are **not** implemented.
+  round-robin timer scheduler. `wait4` blocks and reaps a zombie child with a
+  POSIX `(status & 0xff) << 8` wait status; `WNOHANG` is supported. `clone` with
+  shared memory and threads are **not** implemented.
 * Dynamic executables (`PT_INTERP`) are **rejected** with
   `dynamic linker (PT_INTERP) is not supported`, because there is no ld.so.
   This is a deliberate fail-fast, not a silent mis-load.

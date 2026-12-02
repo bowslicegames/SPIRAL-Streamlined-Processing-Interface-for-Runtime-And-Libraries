@@ -144,7 +144,8 @@ process is active; the final process's space is released by `proc_reset()`
 when the shell resumes.
 
 There are 16 slots and one CPU: scheduling is round-robin, with no priorities,
-no kernel threads, no blocking `wait` and no SMP. `ps` reports the process
+no kernel threads and no SMP. `wait4` blocks (or returns 0 with `WNOHANG`);
+`ps` reports the process
 table and the current process.
 
 ## 6. Personalities

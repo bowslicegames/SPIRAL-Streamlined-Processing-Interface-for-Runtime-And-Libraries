@@ -652,9 +652,10 @@ static void proc_free_slot(proc_t *p) {
  * return its pid.  The parent's kernel continuation is saved on its own
  * syscall stack, so the child can run and make syscalls without overwriting
  * the parent's frame. */
-int proc_wait(int pid, int *status) {
+int proc_wait(int pid, int *status, bool nohang) {
     proc_t *p = current_proc;
     if (!p) return -ECHILD;
+    if (pid == 0) pid = -1; /* one process group in this kernel */
     for (;;) {
         for (int i = 0; i < MAX_PROCS; i++) {
             proc_t *q = &proc_table[i];
@@ -672,7 +673,7 @@ int proc_wait(int pid, int *status) {
             if (q->parent == p && q->state != PROC_FREE && q->state != PROC_ZOMBIE)
                 live = true;
         }
-        if (!live) return -ECHILD;
+        if (!live || nohang) return nohang ? 0 : -ECHILD;
 
         p->state = PROC_WAITING;
         if (cpu_saveland(&p->wait_ctx) != 0) {
