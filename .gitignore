@@ -4,3 +4,9 @@ build-test/
 *.bin
 __pycache__/
 *.pyc
+
+# release-iso.yml artefacts, if the release steps are run locally
+*.iso
+iso-root/
+serial.log
+SHA256SUMS
