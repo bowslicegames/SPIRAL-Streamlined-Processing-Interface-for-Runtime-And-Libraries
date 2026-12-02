@@ -8,6 +8,9 @@
 #include "apps.h"
 #include "ata.h"
 #include "net.h"
+#include "net6.h"
+#include "wifi.h"
+#include "kthread.h"
 
 /* ------------------------------------------------------------------ state */
 
@@ -320,6 +323,10 @@ static int b_sync(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_store(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ip(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ping(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_ipv6(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_ping6(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_wifi(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_kthreads(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_http(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_netstat(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_app(int, char **, stream_t *, stream_t *, stream_t *);
@@ -374,6 +381,10 @@ static const builtin_t builtins[] = {
     { "store",    b_store,    "persistent store status" },
     { "ip",       b_ip,       "network status and configuration" },
     { "ping",     b_ping,     "send ICMP echo requests" },
+    { "ipv6",     b_ipv6,     "IPv6 status, ICMPv6 and UDP6" },
+    { "ping6",    b_ping6,    "send ICMPv6 echo requests" },
+    { "wifi",     b_wifi,     "scan and associate a wireless network" },
+    { "kthreads", b_kthreads, "exercise cooperative kernel threads" },
     { "http",     b_http,     "fetch a URL or serve files" },
     { "netstat",  b_netstat,  "network connections and listeners" },
     { "app",      b_app,      "install, list, run or remove applications" },
@@ -1128,6 +1139,61 @@ static int b_ping(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
     int count = argc > 2 ? (int)strtol(argv[2], NULL, 10) : 4;
     int replies = net_ping(ip, count, NULL, out);
     return replies > 0 ? 0 : 1;
+}
+
+static int b_ipv6(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    if (argc < 2 || !strcmp(argv[1], "status")) { net6_status(out); return 0; }
+    if (!strcmp(argv[1], "ping")) {
+        if (argc < 3) { stream_printf(err, "usage: ipv6 ping ADDRESS\n"); return 2; }
+        return net6_ping(argv[2], argc > 3 ? (int)strtol(argv[3], NULL, 10) : 3, out) > 0 ? 0 : 1;
+    }
+    stream_printf(err, "usage: ipv6 [status|ping ADDRESS [COUNT]]\n");
+    return 2;
+}
+
+static int b_ping6(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    if (argc < 2) { stream_printf(err, "usage: ping6 ADDRESS [COUNT]\n"); return 2; }
+    int count = argc > 2 ? (int)strtol(argv[2], NULL, 10) : 4;
+    return net6_ping(argv[1], count, out) > 0 ? 0 : 1;
+}
+
+static int b_wifi(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    if (!wifi_info()->present) wifi_init();
+    const char *sub = argc > 1 ? argv[1] : "status";
+    if (!strcmp(sub, "status")) { wifi_status(out); return 0; }
+    if (!strcmp(sub, "scan")) {
+        wifi_ap_t aps[WIFI_MAX_APS];
+        int n = wifi_scan(aps, WIFI_MAX_APS);
+        stream_printf(out, "wifi scan: %d network%s\n", n, n == 1 ? "" : "s");
+        for (int i = 0; i < n; i++)
+            stream_printf(out, "  %-16s %4d dBm  ch %-3u %s\n", aps[i].ssid, aps[i].rssi,
+                          aps[i].channel, aps[i].secure ? "WPA2" : "open");
+        return 0;
+    }
+    if (!strcmp(sub, "connect")) {
+        if (argc < 3) { stream_printf(err, "usage: wifi connect SSID [PSK]\n"); return 2; }
+        if (!wifi_connect(argv[2], argc > 3 ? argv[3] : NULL)) {
+            stream_printf(err, "wifi: %s\n", wifi_info()->state);
+            return 1;
+        }
+        stream_printf(out, "wifi: associated with %s (%d dBm, channel %u)\n",
+                      wifi_info()->ssid, wifi_info()->rssi, wifi_info()->channel);
+        return 0;
+    }
+    if (!strcmp(sub, "disconnect")) { wifi_disconnect(); stream_printf(out, "wifi: disconnected\n"); return 0; }
+    stream_printf(err, "usage: wifi [status|scan|connect SSID [PSK]|disconnect]\n");
+    return 2;
+}
+
+static int b_kthreads(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)argc; (void)argv; (void)in;
+    bool ok = kthread_selftest();
+    stream_printf(ok ? out : err, "kthreads: %s (2 stacks, 12 interleaved runs)\n",
+                  ok ? "join ok" : "FAILED");
+    return ok ? 0 : 1;
 }
 
 static int b_http(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {

@@ -17,6 +17,7 @@ uint16_t net_l4_checksum(const uint8_t src[4], const uint8_t dst[4], uint8_t pro
                          const void *seg, size_t len);
 
 bool net_is_broadcast(const uint8_t ip[4]);
+bool net_link_send(const void *data, size_t len);
 
 /* Mutable view for the configuration and DHCP code. */
 net_info_t *net_info_mut(void);

@@ -8,6 +8,9 @@
 #include "store.h"
 #include "apps.h"
 #include "net.h"
+#include "kthread.h"
+#include "net6.h"
+#include "wifi.h"
 
 static int pass_count, fail_count;
 
@@ -207,6 +210,10 @@ int selftest_run(bool verbose) {
     int wait_status = 0;
     st = proc_wait(-1, &wait_status, true);
     check(st == -ECHILD, "wait4 WNOHANG", "no child returns -ECHILD");
+
+    check(kthread_selftest(), "kernel threads", "two stacks yield, run and join");
+    check(net6_selftest(), "IPv6 stack", "loopback ICMPv6 and UDP6");
+    check(wifi_selftest(), "WiFi control plane", "scan, associate and disconnect");
 
     st = capture("run /bin/hello", out, sizeof out);
     check(st == 0 && has(out, "Linux ELF64"), "process recovery",

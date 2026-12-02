@@ -14,7 +14,7 @@ These are properties of the system as built, not aspirations:
 | Property | Spiral | A mainstream system |
 |---|---|---|
 | Boot to a usable shell | **2–5 ms** in QEMU (measured, `boot complete at N ms`) | seconds |
-| Whole OS image | **428,012 bytes** | gigabytes |
+| Whole OS image | **440,300 bytes** | gigabytes |
 | Restart a subsystem | **2 µs – 14.3 ms** per section, in place, without a reboot | reboot required |
 | Source to read | ~9k lines of C/asm in a small tree | millions of lines |
 | Foreign binaries in one box | ELF64, PE32+, Mach-O, DEX in one kernel | one ABI family each |
@@ -53,7 +53,8 @@ replicate:
   are W^X and live in private page tables; ring 3 + NX + U/S pages is a start,
   not a security architecture.
 * **Scale.** A 16-slot round-robin, timer-preemptive process table (one CPU),
-  no kernel threads, IPv4 only (no IPv6, TLS or a firewall language), one ATA
+  cooperative kernel threads, IPv4 plus an IPv6 foundation (no IPv6 TCP or
+  SLAAC, TLS or firewall language), one ATA
   disk and no partitions or journal. Storage is a whole-tree snapshot, not a
   general filesystem.
 * **ABI coverage.** The Linux syscall list is ~40 calls; glibc-level programs
@@ -132,9 +133,10 @@ same reason.
 
 * **Win:** two CPU-bound processes really share the CPU, and a fault or exit
   in one does not kill the other.
-* **Cost:** one CPU, no priorities, no fairness accounting, no kernel threads
-  and no SMP. `wait4` blocks correctly, but a process stuck in another
-  blocking syscall is not preempted.
+* **Cost:** one CPU, no priorities, no fairness accounting, cooperative
+  kernel threads and no SMP. `wait4` blocks correctly, but a process stuck in
+  another blocking syscall is not preempted, and kernel threads cannot be
+  preempted while inside a kernel data structure.
 
 ### Soft reboot: restart the section, not the machine
 
@@ -213,7 +215,7 @@ Recorded because they shaped the design:
 
 ## Roadmap to "better than the big three" (not claimed today)
 
-1. SMP scheduling, kernel threads and priorities.
+1. SMP scheduling, preemptive kernel threads and priorities.
 2. A journaling filesystem with partitions, multiple disks and fine-grained
    metadata, replacing whole-tree snapshots.
 3. ELF dynamic linking, a PE DLL loader and package dependencies.

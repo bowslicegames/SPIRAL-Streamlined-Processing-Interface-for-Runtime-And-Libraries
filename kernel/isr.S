@@ -238,6 +238,17 @@ syscall_entry:
     movq (%r10), %rsp
     sysretq
 
+/* ---------------------------------------------------- kernel threads */
+/* Entered by cpu_longland() for a new kernel thread.  rbx carries the
+ * function and r12 its argument (set by kthread_create). */
+.global kthread_entry
+kthread_entry:
+    movq %rbx, %rdi
+    movq %r12, %rsi
+    call kthread_body
+    call kthread_exit
+    hlt
+
 /* ------------------------------------------------------- kernel context */
 /* int cpu_saveland(kernel_ctx_t *ctx) */
 .global cpu_saveland

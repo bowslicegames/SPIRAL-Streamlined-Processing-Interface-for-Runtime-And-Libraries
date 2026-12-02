@@ -10,7 +10,7 @@ sections behind the Sections window.
 ```
 +------------------------------------------------------------------+
 | [T] Terminal                                     _  []  x        |
-|  Spiral OS 1.0.2 desktop                                          |
+|  Spiral OS 1.0.3 desktop                                          |
 |  conch:/ _                                    +----------------+  |
 |                                               | Files          |  |
 |                                               | Up Home New    |  |
@@ -404,7 +404,7 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 53/53`, including the framebuffer
+2. `make test` reports `SELFTEST: PASS 56/56`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
    count, launcher tile click and on-screen keyboard checks.
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and
@@ -455,5 +455,7 @@ tests use QEMU's `-kernel` path.
 * Storage is one ATA PIO disk, one snapshot filesystem, no partitions, no
   journal and no TRIM; see the failure model above.
 * Networking is IPv4 over one e1000, polled with no receive interrupt, and one
-  inbound HTTP request at a time; there is no IPv6, DHCP server, TLS, packet
-  filter language, NAT or Wi-Fi.
+  inbound HTTP request at a time; IPv6 is link-local/loopback ICMPv6 and UDP6
+  only (no SLAAC, global addressing, IPv6 TCP or DHCPv6). There is no DHCP
+  server, TLS, packet filter language or NAT. WiFi is a scan/associate control
+  plane over a test radio, not an 802.11 hardware driver.

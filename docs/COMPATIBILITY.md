@@ -69,7 +69,9 @@ implemented, and there is no `getaddrinfo`/resolver library, so a program must
 resolve names itself (or connect to a literal address). A timed-out blocking
 `read`/`write` returns `-EAGAIN`; `shutdown` sends FIN and keeps the descriptor
 open (the read half is not closed separately). Connections to `127.0.0.1` or
-the machine's own address are delivered locally. No IPv6, raw sockets,
+the machine's own address are delivered locally. IPv6 provides link-local
+addresses, loopback, ICMPv6 echo, neighbour discovery and UDP6; IPv6 TCP,
+SLAAC, DHCPv6 and global addresses are absent. No raw sockets,
 `sendmsg`/`recvmsg` scatter-gather or `socketpair`.
 
 **Not supported:** 32-bit ELF, ARM64 ELF, shared libraries, threads, signals

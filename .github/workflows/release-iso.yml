@@ -207,6 +207,9 @@ jobs:
           * Booting from USB media or on physical hardware is not tested here.
           * SHA256SUMS is the checksum of the ISO.
           NOTES
+          if [ -f "docs/RELEASE-${version}.md" ]; then
+            { echo; cat "docs/RELEASE-${version}.md"; } >> RELEASE_NOTES.md
+          fi
 
       - name: Publish the GitHub release
         env:
@@ -246,12 +249,12 @@ jobs:
             # --draft=false also publishes a release left behind as a draft by
             # an interrupted `gh release create` (it uploads, then publishes).
             gh release edit "$tag" --title "spiral v${version} iso" \
-              --notes-file RELEASE_NOTES.md --draft=false
+              --notes-file RELEASE_NOTES.md --draft=false --latest
           else
             gh release create "$tag" "$iso" SHA256SUMS \
               --target "$GITHUB_SHA" \
               --title "spiral v${version} iso" \
-              --notes-file RELEASE_NOTES.md
+              --notes-file RELEASE_NOTES.md --latest
           fi
 
           gh release view "$tag" --json url,assets \

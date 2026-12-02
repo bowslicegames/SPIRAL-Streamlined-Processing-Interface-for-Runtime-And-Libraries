@@ -11,6 +11,7 @@
 #include "apps.h"
 #include "ata.h"
 #include "net.h"
+#include "wifi.h"
 
 static void banner(void) {
     static const char *const art[] = {
@@ -67,6 +68,8 @@ void kmain(uint32_t magic, uint32_t mbi) {
     } else {
         kprintf("\033[1;33m[ .. ]\033[0m no ATA disk: ramfs only, /home is volatile\n");
     }
+
+    wifi_init();
 
     if (net_ready()) {
         const net_info_t *n = net_info();

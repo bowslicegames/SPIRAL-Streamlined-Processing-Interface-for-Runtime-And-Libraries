@@ -11,6 +11,7 @@
  * driver copies into a descriptor buffer before handing it to the device.
  */
 #include "net_internal.h"
+#include "net6.h"
 
 /* ---------------------------------------------------------------- byte order */
 
@@ -50,6 +51,7 @@ typedef struct __attribute__((packed)) {
 
 #define ETH_ARP  0x0806
 #define ETH_IP   0x0800
+#define ETH_IP6  0x86DD
 #define ARP_REQ  1
 #define ARP_REPLY 2
 
@@ -330,6 +332,10 @@ static void e1000_mac(void) {
         ni.mac[5] = (uint8_t)(rah >> 8);
     }
 }
+
+static bool e1000_send(const void *data, size_t len);
+
+bool net_link_send(const void *data, size_t len) { return e1000_send(data, len); }
 
 static bool e1000_send(const void *data, size_t len) {
     if (!ni.present || len > 1514) return false;
@@ -667,6 +673,7 @@ static void eth_input(const uint8_t *frame, size_t len) {
     uint16_t type = be16(eth->type);
     if (type == ETH_ARP) arp_input(frame + sizeof *eth, len - sizeof *eth);
     else if (type == ETH_IP) ip_input(eth->src, frame + sizeof *eth, len - sizeof *eth);
+    else if (type == ETH_IP6) net6_input(eth->src, frame + sizeof *eth, len - sizeof *eth);
 }
 
 /* ---------------------------------------------------------------- NIC polling */
@@ -724,6 +731,7 @@ static void net_clear_state(void) {
 bool net_init(void) {
     net_sock_shutdown();
     net_clear_state();
+    net6_init();
     nic_mmio = NULL;
     last_link_ms = arch_ticks_ms();
 
@@ -738,6 +746,7 @@ bool net_init(void) {
     }
     ni.present = true;
     strncpy(ni.model, "e1000", sizeof ni.model - 1);
+    net6_init();
     ni.dhcp = true;
     strncpy(ni.dhcp_state, "discovering", sizeof ni.dhcp_state - 1);
     net_dhcp_start();

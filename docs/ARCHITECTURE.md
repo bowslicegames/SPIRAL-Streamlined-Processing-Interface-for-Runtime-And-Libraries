@@ -144,7 +144,8 @@ process is active; the final process's space is released by `proc_reset()`
 when the shell resumes.
 
 There are 16 slots and one CPU: scheduling is round-robin, with no priorities,
-no kernel threads and no SMP. `wait4` blocks (or returns 0 with `WNOHANG`);
+cooperative kernel threads and no SMP. `wait4` blocks (or returns 0 with
+`WNOHANG`);
 `ps` reports the process
 table and the current process.
 
@@ -256,12 +257,12 @@ sandbox for this persona.
 Tokenizer (quotes, escapes, `$VAR`, `${VAR}`, `$?`, `$PWD`, `$0`, `$$`),
 glob expansion (`*`, `?`) against the ramfs, pipeline construction, redirection
 (`>`, `>>`, `<`), `;` / `&&` / `||` lists, aliases (recursion-limited), history
-and line editing with completion. 51 builtins plus external execution through
+and line editing with completion. 55 builtins plus external execution through
 `proc_run`. See [SHELL.md](SHELL.md).
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 53 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 56 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
@@ -274,7 +275,8 @@ the network stack's parsers and socket table, the desktop and its window
 state, the desktop's own framebuffer/taskbar/Files/editor/launcher/on-screen-
 keyboard checks, a preemptive fork pair that must interleave, a per-process
 FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
-`wait4` with exit status, and a final heap consistency check. `scripts/test.sh` builds with
+`wait4` with exit status, cooperative kernel-thread scheduling, IPv6 loopback
+and UDP6, WiFi scan/associate state, and a final heap consistency check. `scripts/test.sh` builds with
 `-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
 `SELFTEST: PASS`.
 
@@ -319,7 +321,21 @@ between sections, so the machine keeps serving while the restart walks the
 table. `core` (paging, heap, PIC/PIT) has no start path and is reported as
 not restartable rather than pretended. See [DESKTOP.md](DESKTOP.md).
 
-## 11. Networking
+## 11. Networking, IPv6, WiFi and kernel threads
+
+IPv6 lives in `net6.c`: it parses and formats 128-bit addresses, derives a
+link-local address from the e1000 MAC, answers neighbour solicitation, and
+implements ICMPv6 echo and UDP6. `::1` is a real internal loopback path. IPv6
+TCP, SLAAC, DHCPv6 and global address assignment are not implemented.
+
+Kernel threads live in `kthread.c`: each has its own 16 KiB kernel stack and a
+saved `kernel_ctx_t`, and switches only at an explicit `kthread_yield()` or
+exit. The process timer does not preempt them while they hold kernel state.
+
+WiFi is a control plane in `wifi.c`: scan, associate, disconnect and status are
+implemented against a deterministic test radio. There is no 802.11 device in
+QEMU and no PCI/USB wireless driver, so the module deliberately does not claim
+an IP-over-WiFi data path.
 
 `net.c`, `net_sock.c` and `net_http.c` are one IPv4 stack behind an e1000
 driver. The PCI function's MMIO BAR is mapped through a PML4 window at

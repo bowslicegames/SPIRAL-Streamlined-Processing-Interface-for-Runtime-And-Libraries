@@ -13,7 +13,7 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (428012 bytes)
+image: build/spiral.elf (440300 bytes)
 [ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
@@ -125,8 +125,13 @@ one row at a time. A thousand idle presents produce zero frames.
   installs an app bundle, so package management does not need the shell. The
   editor loads up to 16 KiB, saves with `Ctrl+S`, and reports whether the save
   reached the disk.
-* **Network and Browser.** An e1000 driver and a small IPv4 stack (ARP, ICMP,
-  UDP, TCP, DHCP, DNS, HTTP) run entirely by polling from idle time. The
+* **Network and Browser.** An e1000 driver with an IPv4 stack (ARP, ICMP,
+  UDP, TCP, DHCP, DNS, HTTP) and an IPv6 foundation (link-local addresses,
+  ICMPv6 echo, neighbour discovery, UDP6 and `::1`) run entirely by polling
+  from idle time. `ipv6 status`, `ipv6 ping` and `ping6` expose the new stack.
+  The WiFi control plane supports scan, WPA2/open association, disconnect and
+  status over a deterministic test radio; QEMU has no 802.11 device, so no
+  wireless frames or IP-over-WiFi path is claimed. The
   Network window shows the adapter, address, gateway/DNS, traffic and open
   sockets, and edits all of them: renew DHCP, set a static address/prefix and
   gateway, set the resolver, toggle the inbound, outbound and ICMP firewall, ping a host,
@@ -179,7 +184,7 @@ heap (260 KiB peak) and four 4 KiB frames; the allocators are fixed at 4 MiB of
 heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
-`app install` were exercised across reboots; `make test` reports 53/53 and
+`app install` were exercised across reboots; `make test` reports 56/56 and
 `make test-net` exercises DHCP, ping, outbound HTTP, the Linux socket ABI and
 the inbound HTTP server in one boot. The
 exact procedures and the things **not** verified (real VNC input, real touch
@@ -225,7 +230,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 53/53
+SELFTEST: PASS 56/56
 selftest: PASS
 ```
 
@@ -248,7 +253,7 @@ sudo apt update && sudo apt install -y gcc-multilib grub-pc-bin xorriso mtools q
 ## The shell: conch
 
 A from-scratch shell with quoting, variables, globbing, pipelines, redirection,
-`&&`/`||`/`;` lists, history, tab completion, and 51 builtins
+`&&`/`||`/`;` lists, history, tab completion, and 55 builtins
 (`ls`, `cat`, `grep`, `wc`, `tree`, `ps`, `mem`, `file`, `compat`, `run`,
 `bench`, `selftest`, `softboot`, `desktop`, `sync`, `store`, `app`, ...). It also runs foreign
 executables directly:
@@ -373,7 +378,7 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 1. **One kernel, many ABIs.** Compatibility is a property of the process
    personality, not of a second kernel or a user-space emulator.
-2. **Small and legible.** The whole image is 428,012 bytes and boots in
+2. **Small and legible.** The whole image is 440,300 bytes and boots in
    milliseconds; every subsystem fits in a file you can read in one sitting.
    Fixed allocators cap the runtime at 4 MiB of heap, 8 MiB of frames and a
    ~3 MiB framebuffer.
