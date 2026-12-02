@@ -234,6 +234,14 @@ it through `scripts/qemu.sh`; GRUB is the other, so `grub-mkrescue` (which
 needs `xorriso` and `grub-pc-bin`) packs the same ELF into the bootable ISO
 that the `Release ISO` workflow builds and boot-tests from CD-ROM.
 
+## Quick run
+
+Fork this project and open it in a github codespace. Then run the command below and a notification will come up saying “your service is running on port …” click on that and then it will open a web preview from which you select vnc.html and then click connect. It will then show your temporary spiral os test
+
+```
+sudo apt update && sudo apt install -y gcc-multilib grub-pc-bin xorriso mtools qemu-system-x86 novnc websockify && make && mkdir -p iso/boot/grub && cp build/spiral.elf iso/boot/ && printf 'set timeout=0\nmenuentry "Spiral OS" {\n multiboot /boot/spiral.elf\n boot\n}\n' > iso/boot/grub/grub.cfg && grub-mkrescue -o spiral.iso iso && qemu-system-x86_64 -cdrom spiral.iso -m 256M -vnc :1 -daemonize && websockify --web=/usr/share/novnc/ 0.0.0.0:6085 127.0.0.1:5901
+```
+
 ## The shell: conch
 
 A from-scratch shell with quoting, variables, globbing, pipelines, redirection,
