@@ -71,8 +71,10 @@ bare-metal installer.
 conch:/ run /bin/hello
 hello from a real Linux ELF64 binary
   pid=100 uid=0 argc=1
+  argv[0]=/bin/hello
   brk() = 0x0000000000403000
   mmap(4 KiB) = 0x0000000050000000 (writable)
+  syscall ABI: int 0x80 and syscall both dispatch here
 conch:/ run /bin/hello.exe
 hello from a Windows PE32+ binary (imports bound by Spiral)
 conch:/ run /bin/hello.macho
@@ -148,7 +150,8 @@ make clean
 
 Pushing a `v*` tag (or running the `Release ISO` workflow by hand) builds the
 bootable ISO, boots it from CD-ROM in QEMU, and attaches it to a GitHub
-release. To boot a published image:
+release; a push to `main` does the same and replaces the rolling `latest-iso`
+release, whose asset is `spiral-os-latest.iso`. To boot a published image:
 
 ```sh
 qemu-system-x86_64 -cdrom spiral-os-<version>.iso -m 256M
@@ -273,8 +276,9 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 1. **One kernel, many ABIs.** Compatibility is a property of the process
    personality, not of a second kernel or a user-space emulator.
-2. **Small and legible.** The whole image is under 160 KiB and boots in
-   milliseconds; every subsystem fits in a file you can read in one sitting.
+2. **Small and legible.** The whole image is just under 190 KiB (193,988
+   bytes) and boots in milliseconds; every subsystem fits in a file you can
+   read in one sitting.
 3. **Fail soft.** A bad foreign binary must never take the machine down: faults
    become exit status 139, not a panic.
 4. **No pretend.** Anything not implemented returns `-ENOSYS` and is reported;

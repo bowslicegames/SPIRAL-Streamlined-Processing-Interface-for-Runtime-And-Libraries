@@ -14,9 +14,9 @@ These are properties of the system as built, not aspirations:
 | Property | Spiral | A mainstream system |
 |---|---|---|
 | Boot to a usable shell | **2–5 ms** in QEMU (measured, `boot complete at N ms`) | seconds |
-| Whole OS image | **193,956 bytes** | gigabytes |
-| Restart a subsystem | **17 µs – 7.5 ms** per section, in place, without a reboot | reboot required |
-| Source to read | ~7k lines of C/asm in a small tree | millions of lines |
+| Whole OS image | **193,988 bytes** | gigabytes |
+| Restart a subsystem | **2 µs – 9.2 ms** per section, in place, without a reboot | reboot required |
+| Source to read | ~9k lines of C/asm in a small tree | millions of lines |
 | Foreign binaries in one box | ELF64, PE32+, Mach-O, DEX in one kernel | one ABI family each |
 | Compatibility model | ABI **personality** per process, not a second kernel | compatibility layers bolted on |
 | Foreign code isolation | ring 3, U/S pages, kernel never user-mapped | comparable in principle |
@@ -161,7 +161,7 @@ Recorded because they shaped the design:
 5. **`$?` expanded to the empty string.** `expand_one` set `name[0]='?'` but then
    wrote `name[n]=0` with `n==0`.
 6. **Empty page tables leaked a frame per process.** `user_release_tables` now
-   frees empty PTs and upper-level PDs; `mem` reports zero frames in use after
+   frees empty PTs and upper-level PDs; `mem` shows the same frame count after
    every personality has run.
 
 ## Roadmap to "better than the big three" (not claimed today)

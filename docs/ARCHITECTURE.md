@@ -14,17 +14,18 @@ image:
 1. `build/spiral.elf` is a 32-bit ELF linked at `0x00100000` containing
    `boot32.o` plus the 64-bit kernel as an embedded binary blob
    (`kernel64.bin`, linked at `0x01000000`).
-2. `boot32.S` validates the Multiboot magic, copies the blob to `0x01000000`,
-   zeroes the 64-bit BSS, builds four-level page tables, sets `CR4.PAE`,
-   `EFER.LME`/`EFER.NXE`, enables paging, loads a GDT with a 64-bit code
-   segment, and far-jumps into long mode.
+2. `boot32.S` passes the Multiboot handoff registers through (`kmain` warns on
+   any magic other than `0x2BADB002`), copies the blob to `0x01000000`,
+   zeroes the bootstrap page tables, builds four-level page tables, sets
+   `CR4.PAE`, `EFER.LME`/`EFER.NXE`, enables paging, loads a GDT with a 64-bit
+   code segment, and far-jumps into long mode.
 
 Page tables built here:
 
 | Range | Mapping | Flags |
 |---|---|---|
-| `0x00000000`–`0x00200000` | identity, 2 MiB page | present, writable (VGA/BIOS) |
-| `0x01000000`–`0x04000000` | identity, 2 MiB pages | present, writable, NX |
+| `0x00000000`–`0x00400000` | identity, two 2 MiB pages | present, writable (VGA/BIOS) |
+| `0x01000000`–`0x04000000` | identity, 2 MiB pages | present, writable (the 32-bit stores leave NX clear) |
 | PML4[0] / PDPT[0] | `P`\|`RW`\|`US` | the user bit must be present at **every** level for ring-3 leaves |
 
 The user bit on the intermediate tables is deliberate: x86-64 checks `U/S` at
@@ -55,7 +56,7 @@ Then either the self-test (`SPIRAL_SELFTEST`) or the `conch` prompt.
   a static arena with a bitmap. `page_alloc` zeroes frames; `page_free` panics
   on invalid or double frees.
 * **Heap.** A 4 MiB first-fit allocator with coalescing, split, `kmalloc`,
-  `kcalloc`, `krealloc`, `kfree`, plus `heap_selfcheck()`.
+  `kzalloc`, `krealloc`, `kfree`, plus `heap_selfcheck()`.
 * **User address space.** One kernel page table is shared by all processes
   (single CR3). `user_ensure(va, len, prot)` walks/creates the four levels,
   allocates frames, and records `(va, pa)` in `umaps[]`. `user_reset()` clears

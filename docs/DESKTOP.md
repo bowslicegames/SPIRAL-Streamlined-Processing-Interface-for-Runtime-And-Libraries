@@ -32,8 +32,8 @@ the Sections window.
   Kbd), the uptime and the CMOS clock. Every button focuses or toggles its
   target.
 * **Terminal**: the conch shell in a window. It is a normal stream window, so
-  `>`, `|`, `$(...)` and every builtin behave exactly as on the serial
-  console; the same bytes are mirrored to COM1.
+  `>`, `|` and every builtin behave exactly as on the serial console (conch
+  has no command substitution); the same bytes are mirrored to COM1.
 * **System**: mode, pointer source and position, heap use, uptime, drawn frame
   and pixel counters, and the state of every section.
 * **Sections**: one row per restartable section with its restart count, plus
@@ -79,7 +79,8 @@ R\n
   maps them to `0..width-1` / `0..height-1`. Sending a report also moves the
   pointer, so the desktop pointer follows a finger.
 * `state` — `1` touch down, `0` touch up, `2` move while down.
-* `pressure` — optional `0..255`; parsed and stored, not used for gestures.
+* `pressure` — optional `0..255`; parsed and then discarded, not used for
+  gestures.
 * `R` — reset the digitizer state (for example after a lost touch-up).
 
 Gestures are synthesised in `input.c`:
@@ -115,11 +116,14 @@ they work in every context the physical keyboard does.
   framebuffer.
 * **Only on change.** Every operation marks dirty rectangles and
   `desktop_present` returns immediately when the list is empty. The only
-  periodic painting is the clock (1 Hz) and the system window (2 Hz); a moving
-  pointer costs one small save/restore.
+  periodic painting is the clock (1 Hz), the system window (2 Hz) and the
+  terminal cursor blink (2 Hz); a moving pointer costs one small
+  save/restore.
 * **Row-level text updates.** A keystroke or a line of terminal output marks
   that text row (not the 696x710 window). Measured during a rolling restart:
-  ~39,000 px per frame instead of ~2,000,000 before the change.
+  the console section repainted 483,768 px in its single frame and the desktop
+  section 2,933,325 px, so a restart costs at most one full screen rather than
+  a repaint per output line.
 * **Pointer.** The rectangle under the pointer is saved before the pointer is
   drawn and restored when it moves, instead of repainting the window below it.
 * **Bulk output is coalesced:** during a command, output presents at most one
@@ -170,13 +174,13 @@ Measured restart durations on QEMU 8.2.2 (TSC-derived, from
 
 | Section | Duration (one sample set) |
 |---|---|
-| `desktop` | 3–17 µs |
-| `shell` | 20–50 µs |
-| `personas` | 60–80 µs |
-| `fs` | 0.1–0.2 ms |
-| `input` | 0.2–0.5 ms |
-| `console` | 0.3–2.5 ms (the high end includes flushing the progress line to COM1) |
-| `graphics` | 6–8.5 ms (full-screen repaint) |
+| `desktop` | 2 µs |
+| `personas` | 22 µs |
+| `shell` | 30 µs |
+| `fs` | 0.18 ms |
+| `input` | 0.31 ms |
+| `console` | 0.50 ms (includes flushing the progress line to COM1) |
+| `graphics` | 9.2 ms (full-screen repaint) |
 
 The measurement is a TSC delta scaled by a one-time calibration against the
 PIT, not an assumed cycle rate, so the numbers are meaningful on KVM and on
@@ -211,9 +215,7 @@ for output:
    Sections window printed `softboot: input restarted in 312 us (1
    restarts)`, the row's counter showed `x1`, and keyboard and mouse kept
    working afterwards.
-4. `softboot rolling` printed one line per section with its duration, the
-   frames and pixels drawn between restarts (about 39,000 px per frame after
-   row-level dirtying), and finished with
+4. `softboot rolling` printed one line per section with its duration and the
    frames and pixels drawn between restarts, and finished with
    `softboot: all sections back up, no machine reset`.
 5. `F1` showed the on-screen keyboard; a COM2 tap on `q` typed `q` into the

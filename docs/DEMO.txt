@@ -6,15 +6,16 @@
       |_|
   Spiral OS 0.1.0  -  x86_64  -  a compatibility-first operating system
 
+[ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: QEMU Virtual CPU version 2.5+
-[ ok ] heap 4095 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 51200 bytes -> ramfs, 6 files
+[ ok ] heap 4032 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 51200 bytes -> ramfs, 11 files
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
+[ ok ] sections: console fs input graphics shell desktop personas
+[ ok ] desktop: 1024x768x32 bochs-vbe, mouse + keyboard + touch
 [ ok ] conch shell ready, boot complete at 3 ms
-
-conch 0.1.0 - type help for builtins, compat for the compatibility matrix
 
 conch:/ uname -a
 Spiral spiral 0.1.0 x86_64 multiboot1/long-mode conch
@@ -85,6 +86,6 @@ conch:/ bench
   exec /bin/hello    : 4231905 cycles (exit 0)
   ticks since boot   : 8851 ms
 conch:/ mem
-  kernel heap : 62 KiB used, 190 KiB peak, 4032 KiB free
-  user frames : 0 of 2048 in use, 8192 KiB free
+  kernel heap : 62 KiB used, 63 KiB peak, 4032 KiB free
+  user frames : 2 of 2048 in use, 8184 KiB free
   heap check  : ok

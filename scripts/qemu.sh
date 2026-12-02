@@ -6,7 +6,8 @@ QEMU_HOME=${QEMU_HOME:-$HOME/opt/qemu}
 QEMU=$QEMU_HOME/usr/bin/qemu-system-x86_64
 if [ ! -x "$QEMU" ]; then
     echo "qemu-system-x86_64 not found at $QEMU" >&2
-    echo "install it with: scripts/setup-qemu.sh" >&2
+    echo "install qemu-system-x86, or set QEMU_HOME to a prefix that has" >&2
+    echo "usr/bin/qemu-system-x86_64 and its BIOS images" >&2
     exit 127
 fi
 
