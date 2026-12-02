@@ -57,12 +57,16 @@ Then either the self-test (`SPIRAL_SELFTEST`) or the `conch` prompt.
   on invalid or double frees.
 * **Heap.** A 4 MiB first-fit allocator with coalescing, split, `kmalloc`,
   `kzalloc`, `krealloc`, `kfree`, plus `heap_selfcheck()`.
-* **User address space.** One kernel page table is shared by all processes
-  (single CR3). `user_ensure(va, len, prot)` walks/creates the four levels,
-  allocates frames, and records `(va, pa)` in `umaps[]`. `user_reset()` clears
-  every recorded PTE, frees the frames, and releases empty page tables.
-  PTEs are compared with `PTE_ADDR_MASK` (`bits 12..51`) so the NX bit and
-  permission flags are never mistaken for part of the frame address.
+* **User address space.** Each process gets its own PML4, PDPT and low page
+  directories; `user_space_create()` copies only the supervisor-only kernel
+  identity and device windows, then loads a fresh CR3. `user_ensure(va, len,
+  prot)` walks/creates the private levels, allocates frames, and records
+  `(va, pa)` in `umaps[]`. `user_reset()` switches back to the kernel CR3,
+  clears every recorded PTE, frees the frames, and releases the private page
+  tables. No user mapping is inherited by the next process, and PTEs are
+  compared with `PTE_ADDR_MASK` (`bits 12..51`) so the NX bit and permission
+  flags are never mistaken for part of the frame address. User mappings are
+  W^X: a request for write+execute is mapped read+execute.
 * **Native addresses.** Programs keep the addresses they were linked for:
   `0x400000` for ELF/PE images, `0x7FFE0000`–`0x80000000` for the stack,
   `0x50000000` for `mmap`, `0x800000` for Win32 thunks. This is why unmodified
@@ -113,23 +117,35 @@ proc_t.persona == PERSONA_LINUX   -> linux_syscall(frame)
 ```
 proc_run(file, argc, argv, ...)
    identify_file() -> persona + loader
+   proc_reset(); proc_alloc()            /* fresh address space in a free slot */
    loader maps the image, stack, thunks, cmdline; sets entry/user_rsp
-   cpu_saveland(&kernel_return)      /* records RIP, RSP, callee-saved regs */
-   arch_enter_user(entry, user_rsp, kernel_stack_top)
-        iretq -> ring 3
-   ... program runs; syscalls and IRQs re-enter the kernel ...
+   proc_t.tf = { rip=entry, rsp=user_rsp, cs/ss, rflags=IF }
+   cpu_saveland(&kernel_return)         /* shell resumes here after the last exit */
+   arch_resume(&tf) -> iretq -> ring 3
+   ... IRQ0 at a ring-3 boundary ...
+   proc_timer_tick(frame)
+        save frame in current->tf; pick next READY; CR3 + TSS stack;
+        return through next->tf
+   ... another process runs ...
+   fork: clone every user page, child tf.rax=0, child resumes after syscall
+   wait4: save the parent's kernel continuation, run the child, wake
+        the parent, reap the zombie and return its status
    proc_exit() / proc_user_fault()
-   cpu_longland(&kernel_return)      /* jumps back to proc_run, rax = 1 */
-   user_reset(); return exit_code
+        mark ZOMBIE; resume next READY, or cpu_longland(&kernel_return)
+   proc_reset(); return the first process's exit code
 ```
 
-`cpu_saveland` stores the resume RIP **inside the context**, not only on the
-stack, because the subsequent `call arch_enter_user` would otherwise overwrite
-the return-address slot. `arch_enter_user` switches to its own kernel stack for
-the same reason.
+Each process has a private 16 KiB kernel stack and saved `regs_t` frame. The
+1 kHz timer switches only when it interrupted ring 3; a syscall keeps its own
+kernel context until it returns. `fork` copies the current address space
+page by page and gives the child a trap frame with `rax = 0`. Process exit or
+fault releases that process's address space as soon as the next ready
+process is active; the final process's space is released by `proc_reset()`
+when the shell resumes.
 
-There is no scheduler: exactly one foreign process runs at a time, cooperatively,
-while the shell waits. `ps` reports the shell (ring 0) and the current process.
+There are 16 slots and one CPU: scheduling is round-robin, with no priorities,
+no kernel threads, no blocking `wait` and no SMP. `ps` reports the process
+table and the current process.
 
 ## 6. Personalities
 
@@ -244,17 +260,20 @@ and line editing with completion. 51 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 41 checks in-kernel: heap integrity (48 allocations
-with split/coalesce), frame allocator zeroing, initrd unpacking, shell echo,
-pipeline, redirection, globbing, `&&`, `||`, variables, each of the four
-personalities, input redirection, fault isolation, binary identification, the compatibility matrix,
-the help index, the app registry (built-in manifests, inspect-only iOS,
-install/run/remove of a temporary package), the store (header/payload CRC and
-generation), the soft-reboot registry (single restart, rolling restart, shell
-survival through a restart), the network stack's parsers and socket table,
-the desktop and its window state, the desktop's own framebuffer/taskbar/
-Files/editor/launcher/on-screen-keyboard checks, and a final heap consistency
-check. `scripts/test.sh` builds with
+`kernel/selftest.c` runs 52 checks in-kernel: heap integrity (48 allocations
+with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
+address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
+shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
+the four personalities, input redirection, fault isolation, binary
+identification, the compatibility matrix, the help index, the app registry
+(built-in manifests, inspect-only iOS, install/run/remove of a temporary
+package), the store (header/payload CRC and generation), the soft-reboot
+registry (single restart, rolling restart, shell survival through a restart),
+the network stack's parsers and socket table, the desktop and its window
+state, the desktop's own framebuffer/taskbar/Files/editor/launcher/on-screen-
+keyboard checks, a preemptive fork pair that must interleave, a per-process
+FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
+`wait4` with exit status, and a final heap consistency check. `scripts/test.sh` builds with
 `-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
 `SELFTEST: PASS`.
 

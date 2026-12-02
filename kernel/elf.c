@@ -79,11 +79,11 @@ int elf_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
         if (rc < 0) return fail(err, errlen, "out of user memory while mapping segments");
 
         if (filesz) {
-            rc = user_copy_to(vaddr, d + offset, filesz);
+            rc = user_image_write(vaddr, d + offset, filesz);
             if (rc < 0) return fail(err, errlen, "segment copy failed");
         }
         if (memsz > filesz) {
-            rc = user_zero(vaddr + filesz, memsz - filesz);
+            rc = user_image_zero(vaddr + filesz, memsz - filesz);
             if (rc < 0) return fail(err, errlen, "segment zero-fill failed");
         }
         if (vaddr + memsz > max_end) max_end = vaddr + memsz;

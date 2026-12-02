@@ -39,7 +39,8 @@ OBJS64  := $(BUILD)/boot64.o $(BUILD)/isr.o $(KOBJS) $(INITROBJ)
 
 STATIC_SRC := $(sort $(shell find initrd -type f))
 STATIC_DST := $(patsubst initrd/%,$(ROOT)/%,$(STATIC_SRC))
-USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/socktest \
+USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bin/wx $(ROOT)/bin/forkdemo $(ROOT)/bin/tls \
+	$(ROOT)/bin/forkfd $(ROOT)/bin/fpu $(ROOT)/bin/waitdemo $(ROOT)/bin/socktest \
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 
@@ -70,6 +71,34 @@ $(ROOT)/bin/hello: user/hello.c user/start.S | $(BUILD)
 $(ROOT)/bin/fault: user/fault.c user/start.S | $(BUILD)
 	@mkdir -p $(ROOT)/bin
 	$(CC) $(USER_CFLAGS) user/start.S user/fault.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/kaccess: user/kaccess.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/kaccess.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/wx: user/wx.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/wx.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/forkdemo: user/forkdemo.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/forkdemo.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/tls: user/tls.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/tls.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/forkfd: user/forkfd.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/forkfd.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/fpu: user/fpu.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/fpu.c -o $@ -Wl,-e,_start
+
+$(ROOT)/bin/waitdemo: user/waitdemo.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S user/waitdemo.c -o $@ -Wl,-e,_start
 
 $(ROOT)/bin/socktest: user/socktest.c user/start.S | $(BUILD)
 	@mkdir -p $(ROOT)/bin

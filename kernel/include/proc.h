@@ -20,8 +20,37 @@ typedef enum {
 #define UPROT_WRITE 0x2
 #define UPROT_EXEC  0x4
 
+#define MAX_PROCS 16
+
+typedef struct addrspace addrspace_t;
+
+typedef enum {
+    PROC_FREE = 0,
+    PROC_READY,
+    PROC_RUNNING,
+    PROC_WAITING,
+    PROC_ZOMBIE,
+} proc_state_t;
+
+typedef struct {
+    uint64_t rsp, rbx, rbp, r12, r13, r14, r15, rip;
+} kernel_ctx_t;
+
+typedef struct {
+    bool used;
+    fs_node *node;
+    uint64_t off;
+    int flags;
+} proc_fd_t;
+
 typedef struct proc {
     int pid;
+    proc_state_t state;
+    addrspace_t *as;
+    uint8_t kstack[16384] __attribute__((aligned(16)));
+    uint8_t fpu[512] __attribute__((aligned(16)));
+    regs_t tf;
+    struct proc *parent;
     persona_t persona;
     stream_t *in, *out, *err;
     fs_node *cwd;
@@ -30,7 +59,12 @@ typedef struct proc {
     uint64_t brk_start, brk;
     uint64_t image_base, image_size;
     uint64_t fs_base;
+    uint64_t gs_base;
+    uint64_t user_syscall_rsp;
+    kernel_ctx_t wait_ctx;
     uint64_t mmap_next;
+    proc_fd_t fds[16];
+    int fd_sock[16];
     uint64_t start_cycles;
     uint32_t last_error;
     int exit_code;
@@ -48,11 +82,26 @@ typedef struct proc {
 
 extern proc_t *current_proc;
 
+typedef struct {
+    int pid;
+    persona_t persona;
+    proc_state_t state;
+    bool current;
+    char name[80];
+} proc_info_t;
+
 void proc_init(void);
+int  proc_list(proc_info_t *out, int max);
 void proc_reset(void);
 int  proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
               stream_t *in, stream_t *out, stream_t *err, const char *cmdline);
 void proc_exit(int code) __attribute__((noreturn));
+void proc_timer_tick(regs_t *r);
+int  proc_fork(void);
+int  proc_wait(int pid, int *status);
+extern uint64_t syscall_saved_rip, syscall_saved_rsp;
+extern uint64_t syscall_saved_rbx, syscall_saved_rbp;
+extern uint64_t syscall_saved_r12, syscall_saved_r13, syscall_saved_r14, syscall_saved_r15;
 void proc_user_fault(regs_t *r) __attribute__((noreturn));
 void proc_user_kill(regs_t *r) __attribute__((noreturn));
 
@@ -63,8 +112,10 @@ bool     user_range_ok(uint64_t va, size_t len);
 bool     user_range_writable(uint64_t va, size_t len);
 int      user_copy_to(uint64_t va, const void *src, size_t len);
 int      user_copy_from(void *dst, uint64_t va, size_t len);
-int      user_zero(uint64_t va, size_t len);
+int      user_image_write(uint64_t va, const void *src, size_t len);
+int      user_image_zero(uint64_t va, size_t len);
 void     user_reset(void);
+bool     user_space_selftest(void);
 uint64_t user_setup_unix_stack(int argc, char **argv, uint64_t entry, const char *extra);
 void     user_flush_tlb(void);
 

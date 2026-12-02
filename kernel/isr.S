@@ -152,6 +152,28 @@ arch_enter_user:
     xorl %r15d, %r15d
     iretq
 
+/* void arch_resume(regs_t *tf): restore a saved process frame and iret. */
+.global arch_resume
+arch_resume:
+    movq %rdi, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    addq $16, %rsp
+    iretq
+
 /* --------------------------------------------------------- stub table */
 .section .rodata
 .align 8
@@ -169,8 +191,11 @@ isr_stub_table:
 /* ------------------------------------------------------ SYSCALL instruction */
 .global syscall_entry
 syscall_entry:
-    movq %rsp, saved_user_rsp(%rip)
-    leaq syscall_stack_top(%rip), %rsp
+    movq %r10, syscall_entry_r10(%rip)
+    movq syscall_user_rsp_slot(%rip), %r10
+    movq %rsp, (%r10)
+    movq syscall_entry_r10(%rip), %r10
+    movq syscall_stack_ptr(%rip), %rsp
 
     pushq %rax            /* syscall number / return value */
     pushq %rcx            /* user rip */
@@ -189,7 +214,8 @@ syscall_entry:
     pushq %r15
 
     movq %rsp, %rdi
-    movq saved_user_rsp(%rip), %rsi
+    movq syscall_user_rsp_slot(%rip), %rax
+    movq (%rax), %rsi
     cld
     call syscall_dispatch_frame
 
@@ -208,7 +234,8 @@ syscall_entry:
     popq %r11
     popq %rcx
     popq %rax
-    movq saved_user_rsp(%rip), %rsp
+    movq syscall_user_rsp_slot(%rip), %r10
+    movq (%r10), %rsp
     sysretq
 
 /* ------------------------------------------------------- kernel context */
@@ -243,14 +270,8 @@ cpu_longland:
     jmp *%rcx
 
 .section .bss
-.align 16
-syscall_stack_bottom:
-    .skip 16384
-.global syscall_stack_top
-syscall_stack_top:
-    .skip 16
-.global saved_user_rsp
-saved_user_rsp:
+.align 8
+syscall_entry_r10:
     .skip 8
 
 .section .note.GNU-stack,"",@progbits

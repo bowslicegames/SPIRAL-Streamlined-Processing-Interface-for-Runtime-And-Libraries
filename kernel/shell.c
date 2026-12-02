@@ -1298,12 +1298,16 @@ static int b_which(int argc, char **argv, stream_t *in, stream_t *out, stream_t 
 
 static int b_ps(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in; (void)err;
+    static proc_info_t rows[MAX_PROCS];
+    const char *names[] = { "free", "ready", "running", "exited" };
+    int n = proc_list(rows, MAX_PROCS);
     stream_printf(out, "  PID  PERSONA   NAME                 STATE\n");
     stream_printf(out, "    1  native    conch                running (ring 0)\n");
-    if (current_proc) {
-        stream_printf(out, "%5d  %-9s %-20s %s\n", current_proc->pid,
-                      persona_name(current_proc->persona), current_proc->name,
-                      current_proc->exited ? "exited" : "running (ring 3)");
+    for (int i = 0; i < n; i++) {
+        const char *state = (unsigned)rows[i].state < 4 ? names[rows[i].state] : "unknown";
+        stream_printf(out, "%5d  %-9s %-20s %s%s\n", rows[i].pid,
+                      persona_name(rows[i].persona), rows[i].name, state,
+                      rows[i].current ? " (on cpu)" : "");
     }
     return 0;
 }
@@ -1328,7 +1332,7 @@ static int b_free(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
 static int b_uname(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)in; (void)err;
     bool all = argc > 1 && !strcmp(argv[1], "-a");
-    if (all) stream_printf(out, "Spiral spiral 0.2.0 x86_64 multiboot1/long-mode conch\n");
+    if (all) stream_printf(out, "Spiral spiral " SPIRAL_VERSION " x86_64 multiboot1/long-mode conch\n");
     else stream_printf(out, "Spiral\n");
     return 0;
 }
@@ -1460,7 +1464,7 @@ static int b_syscalls(int argc, char **argv, stream_t *in, stream_t *out, stream
     (void)argc; (void)argv; (void)in; (void)err;
     stream_printf(out,
         "\n  \033[1mLinux x86_64 ABI (persona: linux)\033[0m\n"
-        "    read write open openat close lseek fstat newfstatat mmap mprotect munmap brk\n"
+        "    read write open openat close lseek fstat newfstatat mmap mprotect munmap brk fork\n"
         "    ioctl writev access nanosleep sched_yield getpid getppid gettid exit exit_group\n"
         "    uname getcwd chdir getuid geteuid getgid getegid arch_prctl set_tid_address\n"
         "    clock_gettime getrandom futex rseq prlimit64 rt_sigaction rt_sigprocmask\n\n"

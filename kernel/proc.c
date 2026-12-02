@@ -1,30 +1,53 @@
 /* Spiral - processes, ring-3 entry, user address space, syscall frame */
 #include "proc.h"
 #include "compat.h"
-
-typedef struct {
-    uint64_t rsp, rbx, rbp, r12, r13, r14, r15, rip;
-} kernel_ctx_t;
+#include "net.h"
 
 extern int  cpu_saveland(kernel_ctx_t *ctx);
 extern void cpu_longland(kernel_ctx_t *ctx) __attribute__((noreturn));
 extern void syscall_entry(void);
-extern uint64_t saved_user_rsp;
 
 proc_t *current_proc;
 
 static kernel_ctx_t kernel_return;
-static proc_t proc_slot;
+static proc_t proc_table[MAX_PROCS];
+static proc_t *proc_main;
+static int proc_main_code;
 static int next_pid = 100;
-static uint8_t user_kernel_stack[16384] __attribute__((aligned(16)));
+uint64_t syscall_saved_rip, syscall_saved_rsp;
+uint64_t syscall_saved_rbx, syscall_saved_rbp;
+uint64_t syscall_saved_r12, syscall_saved_r13, syscall_saved_r14, syscall_saved_r15;
+/* Set on every process activation; isr.S uses these to give each process its
+ * own syscall stack and saved user RSP slot. */
+uint64_t syscall_stack_ptr;
+uint64_t syscall_user_rsp_slot;
+
+static void user_space_destroy(addrspace_t *as);
+static void user_space_activate(addrspace_t *as);
+static void proc_close_sockets(proc_t *p);
+static void proc_free_slot(proc_t *p);
 
 typedef struct { uint64_t va, pa; } umap_t;
 #define MAX_UMAPS 1024
 
 /* physical address field of a page-table entry (bits 12..51) */
 #define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
-static umap_t umaps[MAX_UMAPS];
-static int num_umaps;
+
+/* A live virtual address space.  The kernel identity window and the device
+ * windows are shared supervisor-only entries; all user mappings live in
+ * private PDPTs/PDs/PTs under PML4[0].  Having the tree and its mapping list
+ * in one object is what lets several address spaces coexist and be switched
+ * by the scheduler. */
+typedef struct addrspace {
+    uint64_t *pml4;
+    int nmaps;
+    umap_t maps[MAX_UMAPS];
+} addrspace_t;
+
+static addrspace_t *current_as;
+static uint64_t *kernel_pml4;
+static uint64_t *kernel_pd;
+static uint64_t kernel_cr3;
 
 /* ------------------------------------------------------- page table walk */
 
@@ -34,26 +57,22 @@ void user_flush_tlb(void) {
 }
 
 static uint64_t *pt_for(uint64_t va, bool create) {
-    uint64_t *pml4 = (uint64_t *)(arch_read_cr3() & ~0xFFFULL);
+    if (!current_as) return NULL;
+    uint64_t *pml4 = current_as->pml4;
     size_t i4 = (va >> 39) & 0x1FF;
+    if (i4 != 0) return NULL; /* user addresses live below 512 GiB */
 
-    if (!(pml4[i4] & 1)) {
-        if (!create) return NULL;
-        uint64_t *t = page_alloc();
-        if (!t) return NULL;
-        pml4[i4] = (uint64_t)t | 0x7;
-        user_flush_tlb();
-    }
-    uint64_t *pdpt = (uint64_t *)(pml4[i4] & ~0xFFFULL);
+    if (!(pml4[0] & 1)) return NULL;
+    uint64_t *pdpt = (uint64_t *)(pml4[0] & PTE_ADDR_MASK);
     size_t i3 = (va >> 30) & 0x1FF;
+    if (i3 > 1) return NULL; /* USER_LIMIT is 2 GiB */
     if (!(pdpt[i3] & 1)) {
         if (!create) return NULL;
         uint64_t *t = page_alloc();
         if (!t) return NULL;
         pdpt[i3] = (uint64_t)t | 0x7;
-        user_flush_tlb();
     }
-    uint64_t *pd = (uint64_t *)(pdpt[i3] & ~0xFFFULL);
+    uint64_t *pd = (uint64_t *)(pdpt[i3] & PTE_ADDR_MASK);
     size_t i2 = (va >> 21) & 0x1FF;
     if (pd[i2] & 0x80) return NULL; /* 2 MiB page: not user territory */
     if (!(pd[i2] & 1)) {
@@ -61,9 +80,8 @@ static uint64_t *pt_for(uint64_t va, bool create) {
         uint64_t *t = page_alloc();
         if (!t) return NULL;
         pd[i2] = (uint64_t)t | 0x7;
-        user_flush_tlb();
     }
-    return (uint64_t *)(pd[i2] & ~0xFFFULL);
+    return (uint64_t *)(pd[i2] & PTE_ADDR_MASK);
 }
 
 static uint64_t *pte_for(uint64_t va, bool create) {
@@ -74,9 +92,15 @@ static uint64_t *pte_for(uint64_t va, bool create) {
 
 int user_ensure(uint64_t va, size_t len, uint64_t flags) {
     if (!len) return 0;
+    if (!current_as) return -ENOMEM;
     uint64_t start = ALIGN_DOWN(va, PAGE_SIZE);
     uint64_t end = ALIGN_UP(va + len, PAGE_SIZE);
     if (end <= start || start < USER_BASE || end > USER_LIMIT) return -EINVAL;
+    /* One unmapped page below the initial stack is a permanent guard. */
+    uint64_t guard = USER_STACK_TOP - 33 * PAGE_SIZE;
+    if (start <= guard && end > guard) return -EINVAL;
+    /* W^X: a mapping is never writable and executable at the same time. */
+    if ((flags & UPROT_EXEC) && (flags & UPROT_WRITE)) flags &= ~UPROT_WRITE;
 
     for (uint64_t p = start; p < end; p += PAGE_SIZE) {
         uint64_t *pte = pte_for(p, true);
@@ -89,24 +113,26 @@ int user_ensure(uint64_t va, size_t len, uint64_t flags) {
             *pte = nf;
             continue;
         }
-        if (num_umaps >= MAX_UMAPS) return -ENOMEM;
+        if (current_as->nmaps >= MAX_UMAPS) return -ENOMEM;
         void *pa = page_alloc();
         if (!pa) return -ENOMEM;
         uint64_t f = 0x1 | 0x4;
         if (flags & UPROT_WRITE) f |= 0x2;
         if (!(flags & UPROT_EXEC)) f |= (1ULL << 63);
         *pte = (uint64_t)pa | f;
-        umaps[num_umaps].va = p;
-        umaps[num_umaps].pa = (uint64_t)pa;
-        num_umaps++;
+        current_as->maps[current_as->nmaps].va = p;
+        current_as->maps[current_as->nmaps].pa = (uint64_t)pa;
+        current_as->nmaps++;
     }
     user_flush_tlb();
     return 0;
 }
 
 int user_protect(uint64_t va, size_t len, uint64_t flags) {
+    if (!current_as) return -ENOMEM;
     if (va < USER_BASE || va >= USER_LIMIT ||
         va + len < va || va + len > USER_LIMIT) return -EINVAL;
+    if ((flags & UPROT_EXEC) && (flags & UPROT_WRITE)) flags &= ~UPROT_WRITE;
     uint64_t start = ALIGN_DOWN(va, PAGE_SIZE);
     uint64_t end = ALIGN_UP(va + len, PAGE_SIZE);
     for (uint64_t p = start; p < end; p += PAGE_SIZE) {
@@ -147,7 +173,7 @@ bool user_range_writable(uint64_t va, size_t len) {
 }
 
 int user_copy_to(uint64_t va, const void *src, size_t len) {
-    if (!user_range_ok(va, len)) return -EFAULT;
+    if (!user_range_writable(va, len)) return -EFAULT;
     memcpy((void *)va, src, len);
     return 0;
 }
@@ -158,55 +184,206 @@ int user_copy_from(void *dst, uint64_t va, size_t len) {
     return 0;
 }
 
-int user_zero(uint64_t va, size_t len) {
+/* Loader-only writes into an image that is not user-writable (for example an
+ * R-X text segment).  Syscalls must use user_copy_to, which enforces W. */
+int user_image_write(uint64_t va, const void *src, size_t len) {
+    if (!user_range_ok(va, len)) return -EFAULT;
+    memcpy((void *)va, src, len);
+    return 0;
+}
+
+int user_image_zero(uint64_t va, size_t len) {
     if (!user_range_ok(va, len)) return -EFAULT;
     memset((void *)va, 0, len);
     return 0;
 }
 
-/* Release empty page tables so a finished process leaves no frames behind. */
-static void user_release_tables(void) {
-    uint64_t *pml4 = (uint64_t *)(arch_read_cr3() & PTE_ADDR_MASK);
-    for (int i4 = 0; i4 < 512; i4++) {
-        if (!(pml4[i4] & 1)) continue;
-        uint64_t *pdpt = (uint64_t *)(pml4[i4] & PTE_ADDR_MASK);
-        for (int i3 = 0; i3 < 512; i3++) {
+/* Allocate a fresh address space.  The kernel's identity window and the
+ * supervisor-only device windows are copied into the new PML4; no user
+ * mapping is inherited from any earlier process. */
+static addrspace_t *user_space_create(void) {
+    if (!kernel_pml4 || !kernel_pd) return NULL;
+
+    addrspace_t *as = kmalloc(sizeof *as);
+    uint64_t *pml4 = page_alloc();
+    uint64_t *pdpt = page_alloc();
+    uint64_t *pd0 = page_alloc();
+    uint64_t *pd1 = page_alloc();
+    if (!as || !pml4 || !pdpt || !pd0 || !pd1) {
+        if (as) kfree(as);
+        if (pml4) page_free(pml4);
+        if (pdpt) page_free(pdpt);
+        if (pd0) page_free(pd0);
+        if (pd1) page_free(pd1);
+        return NULL;
+    }
+    memset(as, 0, sizeof *as);
+    memset(pml4, 0, PAGE_SIZE);
+    memset(pdpt, 0, PAGE_SIZE);
+    memset(pd0, 0, PAGE_SIZE);
+    memset(pd1, 0, PAGE_SIZE);
+
+    /* Kernel mappings: low VGA/RAM and 16..64 MiB, plus every device window
+     * that gfx/net installed in the bootstrap tree.  These entries are
+     * supervisor-only, so ring 3 cannot read or write them. */
+    for (int i = 1; i < 512; i++) pml4[i] = kernel_pml4[i];
+    for (int i = 0; i < 512; i++) pd0[i] = kernel_pd[i];
+
+    pml4[0] = (uint64_t)pdpt | 0x7;
+    pdpt[0] = (uint64_t)pd0 | 0x7;
+    pdpt[1] = (uint64_t)pd1 | 0x7;
+
+    as->pml4 = pml4;
+    return as;
+}
+
+/* Copy every user mapping into a new private address space.  The source is
+ * active when fork calls this; each page is staged through one kernel frame so
+ * the destination can be filled while it owns CR3. */
+static addrspace_t *user_space_clone(addrspace_t *src) {
+    if (!src) return NULL;
+    addrspace_t *dst = user_space_create();
+    if (!dst) return NULL;
+    void *tmp = page_alloc();
+    if (!tmp) { user_space_destroy(dst); return NULL; }
+    bool ok = true;
+    for (int i = 0; i < src->nmaps && ok; i++) {
+        uint64_t va = src->maps[i].va;
+        uint64_t *pte = pte_for(va, false);
+        if (!pte || !(*pte & 1)) { ok = false; break; }
+        memcpy(tmp, (const void *)va, PAGE_SIZE);
+        uint64_t flags = UPROT_READ;
+        if (*pte & 0x2) flags |= UPROT_WRITE;
+        if (!(*pte & (1ULL << 63))) flags |= UPROT_EXEC;
+        user_space_activate(dst);
+        if (user_ensure(va, PAGE_SIZE, flags) < 0) ok = false;
+        else memcpy((void *)va, tmp, PAGE_SIZE);
+        user_space_activate(src);
+    }
+    page_free(tmp);
+    user_space_activate(src);
+    if (!ok) { user_space_destroy(dst); return NULL; }
+    return dst;
+}
+
+static void user_space_activate(addrspace_t *as) {
+    if (!as) return;
+    current_as = as;
+    arch_write_cr3((uint64_t)as->pml4);
+}
+
+/* Release the private page tables.  Shared kernel/device tables are never
+ * touched: only PML4[0] and the two user PDPTs belong to the process. */
+static void user_release_tables(addrspace_t *as) {
+    uint64_t *pml4 = as->pml4;
+    uint64_t *pdpt = (uint64_t *)(pml4[0] & PTE_ADDR_MASK);
+    if (pdpt) {
+        for (int i3 = 0; i3 < 2; i3++) {
             if (!(pdpt[i3] & 1)) continue;
             uint64_t *pd = (uint64_t *)(pdpt[i3] & PTE_ADDR_MASK);
             for (int i2 = 0; i2 < 512; i2++) {
-                if (!(pd[i2] & 1) || (pd[i2] & 0x80)) continue; /* absent or 2 MiB */
-                uint64_t *pt = (uint64_t *)(pd[i2] & PTE_ADDR_MASK);
-                bool empty = true;
-                for (int i1 = 0; i1 < 512; i1++) if (pt[i1] & 1) { empty = false; break; }
-                if (empty) { page_free(pt); pd[i2] = 0; }
+                if (!(pd[i2] & 1) || (pd[i2] & 0x80)) continue;
+                page_free((void *)(pd[i2] & PTE_ADDR_MASK));
+                pd[i2] = 0;
             }
-            /* drop page-directory tables we allocated for the upper regions
-             * (pdpt[0] and its PD are the bootstrap tables, never freed) */
-            if (i3 >= 1) {
-                bool empty = true;
-                for (int i2 = 0; i2 < 512; i2++) if (pd[i2] & 1) { empty = false; break; }
-                if (empty) { page_free(pd); pdpt[i3] = 0; }
-            }
+            page_free(pd);
+            pdpt[i3] = 0;
         }
+        page_free(pdpt);
     }
+    page_free(pml4);
+    as->pml4 = NULL;
+}
+
+/* Destroy a space even if it is not the active one.  The active tree is left
+ * before its frames are freed, so the kernel never executes on freed tables. */
+static void user_space_destroy(addrspace_t *as) {
+    if (!as) return;
+    bool active = current_as == as;
+    if (active) arch_write_cr3(kernel_cr3);
+    for (int i = 0; i < as->nmaps; i++) {
+        if (active) {
+            uint64_t *pte = pte_for(as->maps[i].va, false);
+            if (pte && (*pte & 1) && ((*pte & PTE_ADDR_MASK) == as->maps[i].pa)) *pte = 0;
+        }
+        page_free((void *)as->maps[i].pa);
+    }
+    as->nmaps = 0;
+    user_release_tables(as);
+    if (active) current_as = NULL;
+    kfree(as);
 }
 
 void user_reset(void) {
-    for (int i = 0; i < num_umaps; i++) {
-        uint64_t *pte = pte_for(umaps[i].va, false);
-        /* compare only the physical address field: bit 63 is NX and the low
-         * 12 bits are permission/status flags, none of them part of the frame */
-        if (pte && (*pte & 1) && ((*pte & PTE_ADDR_MASK) == umaps[i].pa)) *pte = 0;
-        page_free((void *)umaps[i].pa);
+    if (!current_as) {
+        if (kernel_cr3) arch_write_cr3(kernel_cr3);
+        return;
     }
-    num_umaps = 0;
-    user_release_tables();
-    user_flush_tlb();
+    user_space_destroy(current_as);
 }
+
+#ifdef SPIRAL_SELFTEST
+bool user_space_selftest(void) {
+    user_reset();
+    uint64_t base_cr3 = kernel_cr3;
+    uint64_t frames_before = 0, frames_after = 0;
+    page_stats(&frames_before, NULL);
+    bool ok = false;
+    const uint64_t va = 0x50000000ULL;
+    uint64_t value_a = 0x1122334455667788ULL, value_b = 0x8877665544332211ULL;
+
+    addrspace_t *a = user_space_create();
+    if (!a) return false;
+    user_space_activate(a);
+    bool switched_a = arch_read_cr3() == (uint64_t)a->pml4;
+    bool mapped_a = user_ensure(va, PAGE_SIZE, UPROT_READ | UPROT_WRITE) == 0;
+    uint64_t *pte = pte_for(va, false);
+    bool user_bit = pte && (*pte & 0x4);
+    bool no_exec = pte && (*pte & (1ULL << 63));
+    bool wrote_a = user_copy_to(va, &value_a, sizeof value_a) == 0;
+
+    bool wx = user_ensure(va + PAGE_SIZE, PAGE_SIZE,
+                          UPROT_READ | UPROT_WRITE | UPROT_EXEC) == 0;
+    uint64_t *wpte = pte_for(va + PAGE_SIZE, false);
+    wx = wx && wpte && !(*wpte & 0x2) && !(*wpte & (1ULL << 63));
+    bool guard = user_ensure(USER_STACK_TOP - 33 * PAGE_SIZE, PAGE_SIZE,
+                             UPROT_READ | UPROT_WRITE) < 0;
+
+    addrspace_t *b = user_space_create();
+    if (!b) { user_space_destroy(a); return false; }
+    user_space_activate(b);
+    bool switched_b = arch_read_cr3() == (uint64_t)b->pml4;
+    bool fresh = !user_range_ok(va, PAGE_SIZE);
+    bool mapped_b = user_ensure(va, PAGE_SIZE, UPROT_READ | UPROT_WRITE) == 0;
+    uint64_t back = 0;
+    bool zero_b = user_copy_from(&back, va, sizeof back) == 0 && back == 0;
+    bool wrote_b = user_copy_to(va, &value_b, sizeof value_b) == 0;
+
+    user_space_activate(a);
+    bool read_a = user_copy_from(&back, va, sizeof back) == 0 && back == value_a;
+    user_space_activate(b);
+    bool read_b = user_copy_from(&back, va, sizeof back) == 0 && back == value_b;
+
+    user_space_destroy(a);
+    user_space_destroy(b);
+    bool restored = arch_read_cr3() == base_cr3;
+    page_stats(&frames_after, NULL);
+    bool no_leak = frames_after == frames_before;
+
+    ok = switched_a && switched_b && mapped_a && mapped_b && user_bit && no_exec &&
+         wrote_a && zero_b && wrote_b && read_a && read_b && wx && guard &&
+         restored && fresh && no_leak;
+    user_reset();
+    return ok;
+}
+#endif
 
 uint64_t user_setup_unix_stack(int argc, char **argv, uint64_t entry, const char *extra) {
     int rc = user_ensure(USER_STACK_TOP - 32 * PAGE_SIZE, 32 * PAGE_SIZE, UPROT_READ | UPROT_WRITE);
     if (rc < 0) return 0;
+
+    /* Never hand a process a stack whose guard page is mapped by a segment. */
+    if (user_range_ok(USER_STACK_TOP - 33 * PAGE_SIZE, PAGE_SIZE)) return 0;
 
     uint64_t sp = USER_STACK_TOP - 16;
     uint64_t argp[32];
@@ -255,18 +432,274 @@ static void syscall_setup(void) {
 
 void proc_init(void) {
     syscall_setup();
+    memset(proc_table, 0, sizeof proc_table);
+    for (int i = 0; i < MAX_PROCS; i++)
+        for (int fd = 0; fd < 16; fd++) proc_table[i].fd_sock[fd] = -1;
     current_proc = NULL;
-    num_umaps = 0;
+    current_as = NULL;
+    proc_main = NULL;
+    proc_main_code = 0;
+    next_pid = 100;
+    kernel_cr3 = arch_read_cr3();
+    kernel_pml4 = (uint64_t *)(kernel_cr3 & PTE_ADDR_MASK);
+    uint64_t *kernel_pdpt = (uint64_t *)(kernel_pml4[0] & PTE_ADDR_MASK);
+    kernel_pd = (uint64_t *)(kernel_pdpt[0] & PTE_ADDR_MASK);
 }
 
-/* Restart path for the "personas" section: drop any user mappings and the
- * process slot.  Only valid when no foreign process is on the CPU, which is
- * the case for every shell/desktop command. */
+/* Restart path for the "personas" section: drop every user address space
+ * and reset the process table.  Only valid when the shell owns the CPU. */
 void proc_reset(void) {
     current_proc = NULL;
-    user_reset();
-    num_umaps = 0;
+    for (int i = 0; i < MAX_PROCS; i++) {
+        proc_close_sockets(&proc_table[i]);
+        if (proc_table[i].as) {
+            user_space_destroy(proc_table[i].as);
+            proc_table[i].as = NULL;
+        }
+    }
+    current_as = NULL;
+    if (kernel_cr3) arch_write_cr3(kernel_cr3);
+    memset(proc_table, 0, sizeof proc_table);
+    for (int i = 0; i < MAX_PROCS; i++)
+        for (int fd = 0; fd < 16; fd++) proc_table[i].fd_sock[fd] = -1;
+    proc_main = NULL;
+    proc_main_code = 0;
     next_pid = 100;
+}
+
+int proc_list(proc_info_t *out, int max) {
+    int n = 0;
+    for (int i = 0; i < MAX_PROCS && n < max; i++) {
+        proc_t *p = &proc_table[i];
+        if (p->state == PROC_FREE) continue;
+        out[n].pid = p->pid;
+        out[n].persona = p->persona;
+        out[n].state = p->state;
+        out[n].current = p == current_proc;
+        strncpy(out[n].name, p->name, sizeof out[n].name - 1);
+        out[n].name[sizeof out[n].name - 1] = 0;
+        n++;
+    }
+    return n;
+}
+
+static proc_t *proc_alloc(void) {
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].state != PROC_FREE) continue;
+        memset(&proc_table[i], 0, sizeof proc_table[i]);
+        for (int fd = 0; fd < 16; fd++) proc_table[i].fd_sock[fd] = -1;
+        proc_table[i].fpu[0] = 0x7F;  /* x87 control word 0x037F */
+        proc_table[i].fpu[1] = 0x03;
+        proc_table[i].fpu[24] = 0x80; /* MXCSR 0x1F80 */
+        proc_table[i].fpu[25] = 0x1F;
+        proc_table[i].pid = next_pid++;
+        proc_table[i].state = PROC_READY;
+        return &proc_table[i];
+    }
+    return NULL;
+}
+
+static proc_t *proc_next_ready(void) {
+    int start = current_proc ? (int)(current_proc - proc_table) : -1;
+    for (int n = 1; n <= MAX_PROCS; n++) {
+        proc_t *p = &proc_table[(start + n + MAX_PROCS) % MAX_PROCS];
+        if (p->state == PROC_READY) return p;
+    }
+    return NULL;
+}
+
+static void proc_close_sockets(proc_t *p) {
+    if (!p) return;
+    for (int fd = 0; fd < 16; fd++) {
+        if (p->fd_sock[fd] >= 0) {
+            net_close(p->fd_sock[fd]);
+            p->fd_sock[fd] = -1;
+        }
+    }
+}
+
+static void proc_activate(proc_t *p) {
+    proc_t *prev = current_proc;
+    if (prev && prev != p) arch_fpu_save(prev->fpu);
+    current_proc = p;
+    user_space_activate(p->as);
+    arch_set_kernel_stack((uint64_t)p->kstack + sizeof p->kstack);
+    syscall_stack_ptr = (uint64_t)p->kstack + sizeof p->kstack;
+    syscall_user_rsp_slot = (uint64_t)&p->user_syscall_rsp;
+    wrmsr(0xC0000100, p->fs_base);
+    wrmsr(0xC0000101, p->gs_base);
+    arch_fpu_restore(p->fpu);
+}
+
+static void proc_finish_current(int code) __attribute__((noreturn));
+static void proc_finish_current(int code) {
+    proc_t *p = current_proc;
+    if (p) {
+        p->exit_code = code;
+        p->exited = true;
+        p->state = PROC_ZOMBIE;
+        if (p == proc_main) proc_main_code = code;
+        proc_close_sockets(p);
+    }
+
+    /* A parent blocked in wait4 gets its child's status.  Switch to the parent
+     * before freeing the child's page tables, then resume the parent's kernel
+     * continuation with the per-process syscall stack. */
+    /* A live parent may still call wait4, so keep the zombie until it does.
+     * A parent that exits first reaps its zombie children here. */
+    if (p) {
+        for (int i = 0; i < MAX_PROCS; i++) {
+            proc_t *q = &proc_table[i];
+            if (q->parent == p && q->state == PROC_ZOMBIE) proc_free_slot(q);
+        }
+    }
+    proc_t *parent = p ? p->parent : NULL;
+    if (parent && parent->state == PROC_WAITING) {
+        parent->state = PROC_RUNNING;
+        proc_activate(parent);
+        if (p->as) {
+            user_space_destroy(p->as);
+            p->as = NULL;
+        }
+        cpu_longland(&parent->wait_ctx);
+    }
+
+    proc_t *next = proc_next_ready();
+    if (next) {
+        next->state = PROC_RUNNING;
+        proc_activate(next);
+        if (p && p->as) {
+            user_space_destroy(p->as);
+            p->as = NULL;
+        }
+        bool keep = p && p->parent && p->parent->state != PROC_ZOMBIE &&
+                    p->parent->state != PROC_FREE;
+        if (p && p != proc_main && !keep) {
+            /* Do not memset here: this function is executing on p's own
+             * kernel stack, and wiping proc_t would wipe the stack beneath
+             * it.  proc_alloc() clears the slot on reuse. */
+            p->state = PROC_FREE;
+            p->as = NULL;
+            p->parent = NULL;
+        }
+        arch_resume(&next->tf);
+    }
+    current_proc = NULL;
+    current_as = NULL;
+    if (kernel_cr3) arch_write_cr3(kernel_cr3);
+    cpu_sti();
+    cpu_longland(&kernel_return);
+}
+
+/* Fork duplicates the current address space page by page and adds a second
+ * runnable process.  The child resumes at the instruction after the syscall
+ * with rax = 0; the parent returns the child's pid. */
+int proc_fork(void) {
+    proc_t *p = current_proc;
+    if (!p) return -ENOMEM;
+    proc_t *c = proc_alloc();
+    if (!c) return -ENOMEM;
+    c->as = user_space_clone(p->as);
+    if (!c->as) {
+        c->state = PROC_FREE;
+        return -ENOMEM;
+    }
+    c->persona = p->persona;
+    c->in = p->in;
+    c->out = p->out;
+    c->err = p->err;
+    c->cwd = p->cwd;
+    c->argc = p->argc;
+    c->argv = p->argv;
+    c->brk_start = p->brk_start;
+    c->brk = p->brk;
+    c->mmap_next = p->mmap_next;
+    c->fs_base = p->fs_base;
+    c->gs_base = p->gs_base;
+    arch_fpu_save(p->fpu);
+    memcpy(c->fpu, p->fpu, sizeof c->fpu);
+    memcpy(c->fds, p->fds, sizeof c->fds);
+    for (int fd = 0; fd < 16; fd++) c->fd_sock[fd] = -1;
+    c->parent = p;
+    strncpy(c->name, p->name, sizeof c->name - 1);
+    strncpy(c->cmdline, p->cmdline, sizeof c->cmdline - 1);
+
+    memset(&c->tf, 0, sizeof c->tf);
+    c->tf.rip = syscall_saved_rip;
+    c->tf.rsp = syscall_saved_rsp;
+    c->tf.rflags = 0x202;
+    c->tf.cs = 0x23;
+    c->tf.ss = 0x1b;
+    c->tf.rax = 0;
+    c->tf.rbx = syscall_saved_rbx;
+    c->tf.rbp = syscall_saved_rbp;
+    c->tf.r12 = syscall_saved_r12;
+    c->tf.r13 = syscall_saved_r13;
+    c->tf.r14 = syscall_saved_r14;
+    c->tf.r15 = syscall_saved_r15;
+    return c->pid;
+}
+
+static void proc_free_slot(proc_t *p) {
+    if (!p) return;
+    proc_close_sockets(p);
+    memset(p, 0, sizeof *p);
+    for (int fd = 0; fd < 16; fd++) p->fd_sock[fd] = -1;
+    p->state = PROC_FREE;
+}
+
+/* wait4(pid, status): block until one matching child is a zombie, reap it and
+ * return its pid.  The parent's kernel continuation is saved on its own
+ * syscall stack, so the child can run and make syscalls without overwriting
+ * the parent's frame. */
+int proc_wait(int pid, int *status) {
+    proc_t *p = current_proc;
+    if (!p) return -ECHILD;
+    for (;;) {
+        for (int i = 0; i < MAX_PROCS; i++) {
+            proc_t *q = &proc_table[i];
+            if (q->parent != p || q->state != PROC_ZOMBIE) continue;
+            if (pid != -1 && pid != q->pid) continue;
+            int code = q->exit_code;
+            int qpid = q->pid;
+            proc_free_slot(q);
+            if (status) *status = code;
+            return qpid;
+        }
+        bool live = false;
+        for (int i = 0; i < MAX_PROCS; i++) {
+            proc_t *q = &proc_table[i];
+            if (q->parent == p && q->state != PROC_FREE && q->state != PROC_ZOMBIE)
+                live = true;
+        }
+        if (!live) return -ECHILD;
+
+        p->state = PROC_WAITING;
+        if (cpu_saveland(&p->wait_ctx) != 0) {
+            p->state = PROC_RUNNING;
+            continue;
+        }
+        proc_t *next = proc_next_ready();
+        if (!next) {
+            p->state = PROC_RUNNING;
+            return -ECHILD;
+        }
+        next->state = PROC_RUNNING;
+        proc_activate(next);
+        arch_resume(&next->tf);
+    }
+}
+
+void proc_timer_tick(regs_t *r) {
+    proc_t *p = current_proc;
+    if (!p || p->state != PROC_RUNNING) return;
+    p->tf = *r;
+    proc_t *next = proc_next_ready();
+    if (!next) return;
+    p->state = PROC_READY;
+    next->state = PROC_RUNNING;
+    proc_activate(next);
+    *r = next->tf;
 }
 
 int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
@@ -277,24 +710,35 @@ int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
 
     if (!file || file->type != FS_FILE) return -ENOENT;
     identify_file(file, &id);
+    proc_reset();
 
-    memset(&proc_slot, 0, sizeof proc_slot);
-    proc_slot.pid = next_pid++;
-    proc_slot.in = in ? in : stream_null();
-    proc_slot.out = out ? out : stream_console();
-    proc_slot.err = err ? err : stream_console();
-    proc_slot.cwd = cwd ? cwd : fs_root();
-    proc_slot.persona = PERSONA_LINUX;
-    proc_slot.argc = argc;
-    proc_slot.argv = argv;
-    strncpy(proc_slot.name, file->name, sizeof proc_slot.name - 1);
+    proc_t *p = proc_alloc();
+    if (!p) {
+        stream_printf(err ? err : stream_console(), "  process table is full\n");
+        return -ENOMEM;
+    }
+    p->as = user_space_create();
+    if (!p->as) {
+        p->state = PROC_FREE;
+        stream_printf(err ? err : stream_console(), "  out of memory: no address space\n");
+        return -ENOMEM;
+    }
+    user_space_activate(p->as);
+    p->in = in ? in : stream_null();
+    p->out = out ? out : stream_console();
+    p->err = err ? err : stream_console();
+    p->cwd = cwd ? cwd : fs_root();
+    p->persona = PERSONA_LINUX;
+    p->argc = argc;
+    p->argv = argv;
+    strncpy(p->name, file->name, sizeof p->name - 1);
 
     if (cmdline && *cmdline) {
-        strncpy(proc_slot.cmdline, cmdline, sizeof proc_slot.cmdline - 1);
+        strncpy(p->cmdline, cmdline, sizeof p->cmdline - 1);
     } else {
         size_t used = 0;
-        for (int i = 0; i < argc && used < sizeof proc_slot.cmdline - 1; i++) {
-            int wrote = ksnprintf(proc_slot.cmdline + used, sizeof proc_slot.cmdline - used,
+        for (int i = 0; i < argc && used < sizeof p->cmdline - 1; i++) {
+            int wrote = ksnprintf(p->cmdline + used, sizeof p->cmdline - used,
                                   "%s%s", i ? " " : "", argv[i]);
             if (wrote > 0) used += (size_t)wrote;
         }
@@ -303,21 +747,21 @@ int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
     errbuf[0] = 0;
     switch (id.format) {
     case FMT_ELF:
-        proc_slot.persona = PERSONA_LINUX;
-        rc = elf_load(file, &proc_slot, errbuf, sizeof errbuf);
+        p->persona = PERSONA_LINUX;
+        rc = elf_load(file, p, errbuf, sizeof errbuf);
         break;
     case FMT_PE:
-        proc_slot.persona = PERSONA_WINDOWS;
-        rc = pe_load(file, &proc_slot, errbuf, sizeof errbuf);
+        p->persona = PERSONA_WINDOWS;
+        rc = pe_load(file, p, errbuf, sizeof errbuf);
         break;
     case FMT_MACHO:
-        proc_slot.persona = PERSONA_DARWIN;
-        rc = macho_load(file, &proc_slot, errbuf, sizeof errbuf);
+        p->persona = PERSONA_DARWIN;
+        rc = macho_load(file, p, errbuf, sizeof errbuf);
         break;
     case FMT_APK:
     case FMT_DEX:
-        proc_slot.persona = PERSONA_ANDROID;
-        rc = android_run(file, &proc_slot, errbuf, sizeof errbuf);
+        p->persona = PERSONA_ANDROID;
+        rc = android_run(file, p, errbuf, sizeof errbuf);
         break;
     default:
         rc = -ENOEXEC_UNKNOWN;
@@ -327,44 +771,45 @@ int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
     }
 
     if (rc < 0) {
-        user_reset();
-        if (errbuf[0]) stream_printf(proc_slot.err, "  %s\n", errbuf);
+        if (errbuf[0]) stream_printf(p->err, "  %s\n", errbuf);
+        proc_reset();
         return rc;
     }
-    if (proc_slot.completed) {
-        int code = proc_slot.exit_code;
-        user_reset();
+    if (p->completed) {
+        int code = p->exit_code;
+        proc_reset();
         return code;
     }
-    if (!proc_slot.entry) {
-        user_reset();
-        stream_printf(proc_slot.err, "  %s: loader produced no entry point\n", file->name);
+    if (!p->entry) {
+        stream_printf(p->err, "  %s: loader produced no entry point\n", file->name);
+        proc_reset();
         return -EINVAL;
     }
 
-    current_proc = &proc_slot;
-    proc_slot.start_cycles = cpu_rdtsc();
-    arch_set_kernel_stack((uint64_t)user_kernel_stack + sizeof user_kernel_stack);
+    memset(&p->tf, 0, sizeof p->tf);
+    p->tf.rip = p->entry;
+    p->tf.rsp = p->user_rsp;
+    p->tf.rflags = 0x202;
+    p->tf.cs = 0x23;
+    p->tf.ss = 0x1b;
+    p->tf.rax = 0;
+    p->start_cycles = cpu_rdtsc();
+    p->state = PROC_RUNNING;
+    proc_main = p;
+    proc_main_code = 0;
+    proc_activate(p);
     input_clear_ctrl_c();
 
     if (cpu_saveland(&kernel_return) != 0) {
-        user_reset();
-        int code = proc_slot.exit_code;
-        current_proc = NULL;
+        int code = proc_main_code;
+        proc_reset();
         return code;
     }
-
-    arch_enter_user(proc_slot.entry, proc_slot.user_rsp,
-                    (uint64_t)user_kernel_stack + sizeof user_kernel_stack);
+    arch_resume(&p->tf);
 }
 
 void proc_exit(int code) {
-    if (current_proc) {
-        current_proc->exit_code = code;
-        current_proc->exited = true;
-    }
-    cpu_sti();
-    cpu_longland(&kernel_return);
+    proc_finish_current(code);
 }
 
 void proc_user_fault(regs_t *r) {
@@ -393,21 +838,15 @@ void proc_user_fault(regs_t *r) {
     case 13: case 14: case 17: sig = 139; break; /* SIGSEGV */
     default: sig = 139; break;
     }
-    current_proc->exit_code = sig;
-    current_proc->exited = true;
-    cpu_sti();
-    cpu_longland(&kernel_return);
+    proc_finish_current(sig);
 }
 
 void proc_user_kill(regs_t *r) {
     (void)r;
     if (!current_proc) cpu_longland(&kernel_return);
     kprintf("\n  ^C  pid %d (%s) interrupted\n", current_proc->pid, current_proc->name);
-    current_proc->exit_code = 130;
-    current_proc->exited = true;
     input_clear_ctrl_c();
-    cpu_sti();
-    cpu_longland(&kernel_return);
+    proc_finish_current(130);
 }
 
 /* ------------------------------------------------------------- syscalls */
@@ -417,7 +856,15 @@ typedef struct {
 } scframe_t;
 
 void syscall_dispatch_frame(scframe_t *f, uint64_t user_rsp) {
-    (void)user_rsp;
+    syscall_saved_rip = f->rip;
+    syscall_saved_rsp = user_rsp;
+    syscall_saved_rbx = f->rbx;
+    syscall_saved_rbp = f->rbp;
+    syscall_saved_r12 = f->r12;
+    syscall_saved_r13 = f->r13;
+    syscall_saved_r14 = f->r14;
+    syscall_saved_r15 = f->r15;
+
     long ret = syscall_exec(f->nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->nr = (uint64_t)ret;
 }

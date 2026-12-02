@@ -67,7 +67,7 @@ int macho_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
                 if (filesize) {
                     if (fileoff > len || filesize > len - fileoff)
                         return fail(err, errlen, "truncated segment");
-                    if (user_copy_to(vmaddr, d + fileoff, filesize) < 0)
+                    if (user_image_write(vmaddr, d + fileoff, filesize) < 0)
                         return fail(err, errlen, "segment copy failed");
                 }
             }

@@ -9,9 +9,10 @@
  *      file list and the editor buffer.
  *   2. One input model.  Mouse, keyboard and touch all arrive as in_pointer /
  *      in_event records, so a widget does not know which device clicked it.
- *   3. Cooperative.  There is no scheduler yet: a long command holds the CPU,
- *      but the compositor is pumped from the output path, so the screen keeps
- *      updating while output is produced.
+ *   3. Cooperative in the kernel.  User processes are timer-preempted, but a
+ *      long kernel/desktop command holds the CPU; the compositor is pumped
+ *      from the output path, so the screen keeps updating while output is
+ *      produced.
  *
  * Windows: terminal, files, editor, system monitor, sections, network and
  * browser.  The launcher (taskbar APPS button) is the same registry the `app`
@@ -223,7 +224,7 @@ static void draw_wallpaper(void) {
     }
     int tw = gfx_text_width("SPIRAL", 4);
     gfx_text(sw - tw - 34, sh - PANEL_H - 56, "SPIRAL", 0x1a2940, 4);
-    gfx_text(20, sh - PANEL_H - 24, "Spiral OS 0.2.0  -  compatibility-first desktop",
+    gfx_text(20, sh - PANEL_H - 24, "Spiral OS " SPIRAL_VERSION "  -  compatibility-first desktop",
              0x2c3d55, 1);
 }
 
@@ -1309,7 +1310,7 @@ static void draw_sys(window_t *w) {
     char line[128];
     int y = cy + 12;
 
-    gfx_text(cx + 14, y, "Spiral OS 0.2.0", C_TEXT, 2);
+    gfx_text(cx + 14, y, "Spiral OS " SPIRAL_VERSION, C_TEXT, 2);
     y += 22;
     gfx_text(cx + 14, y, "a compatibility-first desktop", C_DIM, 1);
     y += 22;
@@ -3221,7 +3222,7 @@ void desktop_loop(void) {
     if (!ready) {
         for (;;) cpu_hlt();
     }
-    term_text("Spiral OS 0.2.0 desktop\n");
+    term_text("Spiral OS " SPIRAL_VERSION " desktop\n");
     term_text("Click APPS for the launcher.  F2 terminal, F5 files, F6 editor,\n");
     term_text("F3 sections, F4 system, F1 on-screen keyboard.\n");
     term_text("Files under /home/user are saved to disk automatically.\n\n");

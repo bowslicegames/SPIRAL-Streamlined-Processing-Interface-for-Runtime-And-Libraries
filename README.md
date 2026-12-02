@@ -13,7 +13,7 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (325616 bytes)
+image: build/spiral.elf (428012 bytes)
 [ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
@@ -174,12 +174,12 @@ one row at a time. A thousand idle presents produce zero frames.
 
 Measured on QEMU 8.2.2 with five windows open: a full 1024x768 repaint is
 23.1 ms, a 180x60 dirty rectangle 1.18 ms, and 1000 idle presents 0 frames. The
-whole kernel, shell, desktop, terminal grid and editor use 85 KiB of kernel
-heap (88 KiB peak) and two 4 KiB frames; the allocators are fixed at 4 MiB of
+whole kernel, shell, desktop, terminal grid and editor use 260 KiB of kernel
+heap (260 KiB peak) and four 4 KiB frames; the allocators are fixed at 4 MiB of
 heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
-`app install` were exercised across reboots; `make test` reports 43/43 and
+`app install` were exercised across reboots; `make test` reports 52/52 and
 `make test-net` exercises DHCP, ping, outbound HTTP, the Linux socket ABI and
 the inbound HTTP server in one boot. The
 exact procedures and the things **not** verified (real VNC input, real touch
@@ -225,7 +225,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 43/43
+SELFTEST: PASS 52/52
 selftest: PASS
 ```
 
@@ -373,7 +373,7 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 1. **One kernel, many ABIs.** Compatibility is a property of the process
    personality, not of a second kernel or a user-space emulator.
-2. **Small and legible.** The whole image is 247,556 bytes and boots in
+2. **Small and legible.** The whole image is 428,012 bytes and boots in
    milliseconds; every subsystem fits in a file you can read in one sitting.
    Fixed allocators cap the runtime at 4 MiB of heap, 8 MiB of frames and a
    ~3 MiB framebuffer.
@@ -395,6 +395,7 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 The honest gaps, in rough priority order: a journaling filesystem with
 partitions and multiple disks, ELF dynamic linking, a PE DLL loader, ARM64
-execution for iOS/Android native code, SMP, HTTPS/TLS, IPv6, a graphics stack
-(GPU acceleration and mode setting beyond Bochs VBE), per-process page tables,
-and a capability-based security model. None of these are claimed today.
+execution for iOS/Android native code, SMP scheduling and threads,
+HTTPS/TLS, IPv6, a graphics stack (GPU acceleration and mode setting beyond
+Bochs VBE), and a capability-based security model. None of these are claimed
+today.

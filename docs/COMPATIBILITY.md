@@ -35,7 +35,7 @@ so ordinary `-static -no-pie` binaries work unmodified.
 Implemented system calls (Linux x86_64 numbers):
 
 ```
-read write open openat close lseek fstat newfstatat mmap mprotect munmap brk
+read write open openat close lseek fstat newfstatat mmap mprotect munmap brk fork wait4
 ioctl writev access nanosleep sched_yield getpid getppid gettid exit exit_group
 uname getcwd chdir getuid geteuid getgid getegid arch_prctl set_tid_address
 clock_gettime getrandom futex rseq prlimit64 rt_sigaction rt_sigprocmask
@@ -43,8 +43,9 @@ clock_gettime getrandom futex rseq prlimit64 rt_sigaction rt_sigprocmask
 
 Notes:
 
-* `fork`/`clone` are **not** implemented; there is one process at a time and no
-  scheduler.
+* `fork` is implemented with a page-by-page address-space copy and a 16-slot
+  round-robin timer scheduler. `wait4` blocks and reaps a zombie child with its
+  exit status. `clone` with shared memory and threads are **not** implemented.
 * Dynamic executables (`PT_INTERP`) are **rejected** with
   `dynamic linker (PT_INTERP) is not supported`, because there is no ld.so.
   This is a deliberate fail-fast, not a silent mis-load.

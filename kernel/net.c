@@ -3,8 +3,8 @@
  * The NIC is QEMU's e1000 (82540EM), the adapter QEMU wires up for a default
  * `-nic user` on the pc machine.  It is driven by polling: `net_poll()`
  * consumes the receive ring, and every blocking operation pumps it while it
- * waits.  There is no IRQ handler because there is no scheduler, so an
- * interrupt would buy nothing.
+ * waits.  There is no IRQ handler: the NIC is polled from every blocking
+ * operation, and scheduler switches happen only at ring-3 boundaries.
  *
  * Layering is deliberately flat: e1000 -> Ethernet -> ARP -> IPv4 ->
  * ICMP/UDP/TCP.  The transmit path shares one 1600-byte frame buffer, and the

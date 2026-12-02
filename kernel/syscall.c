@@ -4,17 +4,8 @@
 
 /* ------------------------------------------------------------ fd plumbing */
 
-typedef struct {
-    int pid;
-    fs_node *node;
-    uint64_t off;
-    int flags;
-    bool used;
-} fd_entry;
-
-static fd_entry fdtab[16];
-static int fd_sock[16];          /* fd -> net socket id, or -1 */
-static int fd_pid = -1;
+#define fdtab (current_proc->fds)
+#define fd_sock (current_proc->fd_sock)
 
 static inline uint16_t fd_be16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
 static bool trace_on;
@@ -24,18 +15,8 @@ void syscall_set_trace(bool on) { trace_on = on; }
 bool syscall_get_trace(void) { return trace_on; }
 
 static void fd_sync(void) {
-    if (!current_proc) return;
-    if (fd_pid != current_proc->pid) {
-        /* A socket belongs to the process that opened it: close them all when
-         * the process table moves on instead of leaking table slots. */
-        if (fd_pid >= 0) {
-            for (int i = 0; i < 16; i++)
-                if (fd_sock[i] >= 0) net_close(fd_sock[i]);
-        }
-        memset(fdtab, 0, sizeof fdtab);
-        for (int i = 0; i < 16; i++) fd_sock[i] = -1;
-        fd_pid = current_proc->pid;
-    }
+    /* The descriptor table now lives in proc_t, so no PID switch can leak
+     * or close another process's descriptors. */
 }
 
 static int sock_fd_alloc(int sid) {
@@ -103,6 +84,7 @@ static int fd_alloc(fs_node *node, int flags) {
             fdtab[i].node = node;
             fdtab[i].off = 0;
             fdtab[i].flags = flags;
+            fd_sock[i] = -1;
             return i;
         }
     }
@@ -313,9 +295,17 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return 0;
     }
     case 39: return p->pid;
+    case 57: return proc_fork(); /* fork */
     case 60:
     case 231:
         proc_exit((int)(a0 & 0xFF));
+    case 61: { /* wait4 */
+        if (a1 && !user_range_writable(a1, 4)) return -EFAULT;
+        int status = 0;
+        int got = proc_wait((int)a0, &status);
+        if (got > 0 && a1 && user_copy_to(a1, &status, 4) < 0) return -EFAULT;
+        return got;
+    }
     case 63: { /* uname */
         char buf[390];
         uname_fill(buf);
@@ -342,9 +332,17 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 104: case 108: return 0; /* gid / egid */
     case 110: return 1;           /* ppid */
     case 158: { /* arch_prctl */
-        if (a0 == 0x1002) { p->fs_base = a1; wrmsr(0xC0000100, a1); return 0; }
+        if (a0 == 0x1002) {
+            p->fs_base = a1;
+            wrmsr(0xC0000100, a1);
+            return 0;
+        }
         if (a0 == 0x1001) return user_copy_to(a1, &p->fs_base, 8);
-        if (a0 == 0x1003) { wrmsr(0xC0000101, a1); return 0; }
+        if (a0 == 0x1003) {
+            p->gs_base = a1;
+            wrmsr(0xC0000101, a1);
+            return 0;
+        }
         return -EINVAL;
     }
     case 186: return p->pid; /* gettid */

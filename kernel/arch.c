@@ -1,5 +1,6 @@
 /* Spiral kernel - x86_64 architectural setup */
 #include "kernel.h"
+#include "proc.h"
 
 /* Symbols from isr.S */
 extern void *isr_stub_table[];
@@ -139,6 +140,7 @@ void proc_user_fault(regs_t *r) {
 __attribute__((weak))
 void proc_user_kill(regs_t *r) {
     UNUSED(r);
+    kpanic("user kill before the process layer was initialised");
 }
 
 void timer_irq(void) {
@@ -164,6 +166,18 @@ uint64_t arch_read_cr3(void) {
     uint64_t v;
     __asm__ volatile("mov %%cr3, %0" : "=r"(v));
     return v;
+}
+
+void arch_write_cr3(uint64_t value) {
+    __asm__ volatile("mov %0, %%cr3" :: "r"(value) : "memory");
+}
+
+void arch_fpu_save(void *area) {
+    __asm__ volatile("fxsave64 (%0)" :: "r"(area) : "memory");
+}
+
+void arch_fpu_restore(const void *area) {
+    __asm__ volatile("fxrstor64 (%0)" :: "r"(area) : "memory");
 }
 
 /* -------------------------------------------------------------- PIC / PIT */
@@ -216,7 +230,12 @@ void pit_init(uint32_t hz) {
 
 void arch_sleep_ms(uint64_t ms) {
     uint64_t target = timer_ticks + ms;
+    uint64_t flags = cpu_flags();
+    /* A syscall enters with IF clear; hlt without interrupts would never
+     * return.  Enable them just for the wait, then restore the caller's mask. */
+    cpu_sti();
     while (timer_ticks < target) cpu_hlt();
+    if (!(flags & 0x200)) cpu_cli();
 }
 
 /* ------------------------------------------------------------- exceptions */
@@ -269,6 +288,7 @@ void isr_dispatch(regs_t *r) {
             proc_user_kill(r);
             return;
         }
+        if ((r->cs & 3) == 3) proc_timer_tick(r);
         return;
     }
 
@@ -350,6 +370,12 @@ void arch_exit_qemu(int code) {
 }
 
 void arch_init(void) {
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 9) | (1ULL << 10); /* OSFXSR + OSXMMEXCPT */
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
+    __asm__ volatile("fninit");
+
     gdt_init();
     idt_init();
     pic_init();

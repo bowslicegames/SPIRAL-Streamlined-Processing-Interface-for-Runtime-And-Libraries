@@ -5,9 +5,9 @@
  * kernel; the shell, the desktop and the Linux personality all use the same
  * API, so a foreign binary gets exactly the networking the UI shows.
  *
- * Everything is polling based: there is no scheduler and no IRQ handler for
- * the NIC, so `net_poll()` drains the receive ring and runs the TCP timers.
- * Any blocking call pumps it while it waits.
+ * Everything is polling based: there is no IRQ handler for the NIC, so
+ * `net_poll()` drains the receive ring and runs the TCP timers.  Any blocking
+ * call pumps it while it waits.
  */
 #ifndef SPIRAL_NET_H
 #define SPIRAL_NET_H

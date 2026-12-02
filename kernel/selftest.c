@@ -84,6 +84,10 @@ int selftest_run(bool verbose) {
 
     test_heap();
     test_frames();
+#ifdef SPIRAL_SELFTEST
+    check(user_space_selftest(), "virtual memory: per-process spaces",
+          "new CR3, user PTE, no inherited mappings, kernel CR3 restored");
+#endif
 
     fs_node *motd = fs_lookup("/etc/motd");
     check(motd && motd->size > 0, "initrd unpacked into ramfs",
@@ -170,6 +174,39 @@ int selftest_run(bool verbose) {
 
     st = capture("run /bin/fault", out, sizeof out);
     check(st == 139, "fault isolation", "SIGSEGV caught, shell survives");
+
+    st = capture("run /bin/kaccess", out, sizeof out);
+    check(st == 139 && !has(out, "READ SUCCEEDED"),
+          "kernel memory is supervisor-only", "ring 3 read of 0x01000000 faults");
+
+    st = capture("run /bin/wx", out, sizeof out);
+    check(st == 139 && !has(out, "SUCCEEDED"),
+          "user W^X is enforced", "write to a requested RWX mapping faults");
+
+    st = capture("run /bin/forkdemo", out, sizeof out);
+    check(st == 0 && has(out, "P7") && has(out, "C9") && !has(out, "P9") &&
+          (has(out, "P7\nC9\n") || has(out, "C9\nP7\n")),
+          "preemptive scheduler + fork", "two processes interleave; fork copied the page");
+
+    st = capture("run /bin/tls", out, sizeof out);
+    check(st == 0 && has(out, "P7") && has(out, "C9") && !has(out, "P9"),
+          "FS base per process", "parent and child restore different FS bases");
+
+    st = capture("run /bin/forkfd", out, sizeof out);
+    check(st == 0 && has(out, "PW") && has(out, "CW"),
+          "fork inherits descriptors", "both processes read /etc/motd after fork");
+
+    st = capture("run /bin/fpu", out, sizeof out);
+    check(st == 0 && has(out, "P7") && has(out, "C9") && !has(out, "P9"),
+          "SIMD context is switched", "xmm0 survives two processes");
+
+    st = capture("run /bin/waitdemo", out, sizeof out);
+    check(st == 0 && has(out, "C") && has(out, "W7"),
+          "blocking wait4", "parent waits and receives child status 7");
+
+    st = capture("run /bin/hello", out, sizeof out);
+    check(st == 0 && has(out, "Linux ELF64"), "process recovery",
+          "a fresh process runs after a kernel-access fault");
 
     st = capture("run /bin/hello.exe", out, sizeof out);
     if (fs_lookup("/bin/hello.exe"))

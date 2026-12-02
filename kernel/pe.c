@@ -21,7 +21,7 @@ static int fail(char *err, size_t errlen, const char *msg) {
 #define CMDLINE_BASE 0x00801000ULL
 
 static void build_thunks(proc_t *p) {
-    if (user_ensure(THUNK_BASE, PAGE_SIZE, UPROT_READ | UPROT_EXEC) < 0) return;
+    if (user_ensure(THUNK_BASE, PAGE_SIZE, UPROT_READ | UPROT_WRITE) < 0) return;
     for (int id = 0; id < WIN32_COUNT; id++) {
         uint8_t code[THUNK_SIZE];
         memset(code, 0x90, sizeof code);
@@ -41,6 +41,7 @@ static void build_thunks(proc_t *p) {
         code[k++] = 0xC3;                                  /* ret          */
         user_copy_to(THUNK_BASE + (uint64_t)id * THUNK_SIZE, code, sizeof code);
     }
+    user_protect(THUNK_BASE, PAGE_SIZE, UPROT_READ | UPROT_EXEC);
     p->thunk_base = THUNK_BASE;
 }
 
@@ -110,7 +111,7 @@ static int resolve_imports(const uint8_t *d, size_t len, uint64_t base, proc_t *
             }
             uint64_t iat_va = base + ft + (uint64_t)ti * 8;
             uint64_t stub = THUNK_BASE + (uint64_t)api * THUNK_SIZE;
-            if (user_copy_to(iat_va, &stub, 8) < 0) return fail(err, errlen, "IAT write failed");
+            if (user_image_write(iat_va, &stub, 8) < 0) return fail(err, errlen, "IAT write failed");
             imported++;
         }
     }
@@ -153,7 +154,7 @@ int pe_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
         return fail(err, errlen, "out of user memory for the PE image");
 
     if (size_of_headers > len) size_of_headers = (uint32_t)len;
-    user_copy_to(base, d, size_of_headers);
+    user_image_write(base, d, size_of_headers);
 
     const uint8_t *sh = opt + optsize;
     if ((uint64_t)(sh - d) + (uint64_t)nsec * 40 > len)
@@ -171,7 +172,7 @@ int pe_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
         if (!total) continue;
         if ((uint64_t)va + total > size_of_image) continue;
         if (rawsize && (uint64_t)rawptr + rawsize <= len) {
-            if (user_copy_to(base + va, d + rawptr, rawsize) < 0)
+            if (user_image_write(base + va, d + rawptr, rawsize) < 0)
                 return fail(err, errlen, "section copy failed");
         }
         uint64_t prot = UPROT_READ;

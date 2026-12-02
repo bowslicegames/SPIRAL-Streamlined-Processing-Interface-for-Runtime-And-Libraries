@@ -2,7 +2,7 @@ name: Release ISO
 
 # Builds the bootable Spiral OS ISO and attaches it to a GitHub Release.
 #
-#   * push a tag such as v0.2.0      -> builds and publishes that release
+#   * push a tag such as v1.0.0      -> builds and publishes that release
 #   * push to main                   -> publishes the SPIRAL_VERSION in kernel.h
 #   * Actions -> Release ISO -> Run workflow -> any version tag
 #
@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish, e.g. v0.2.0 (created at this commit if it does not exist)"
+        description: "Release tag to publish, e.g. v1.0.0 (created at this commit if it does not exist)"
         required: true
         type: string
 
