@@ -64,6 +64,14 @@ jobs:
           else
             echo "::warning::/dev/kvm is unavailable; make test falls back to QEMU"
           fi
+          # --check-kvm boots a stub guest, so this records on the run page which
+          # machine the self-tests actually ran on.
+          make vmm >/dev/null 2>&1 || true
+          if [ -x build/spiral-vm ] && build/spiral-vm --check-kvm; then
+            echo "::notice::KVM guest entry works: make test uses spiral-vm"
+          else
+            echo "::warning::this host cannot enter a KVM guest; make test falls back to QEMU"
+          fi
 
       - name: Resolve the release tag
         id: tag
@@ -107,21 +115,40 @@ jobs:
           make
           test -s build/spiral.elf
 
-      - name: Run the base, IPv6 and 802.11 self-tests
+      # One step per suite, so a failure names the suite on the run page even
+      # for a reader who is not signed in (the log itself needs a sign-in).
+      - name: Run the base self-test
+        shell: bash
         run: |
-          set -euo pipefail
-          # make test covers the synthetic external IPv6 peer, SLAAC/router,
-          # loopback and the deterministic 802.11 fallback.  On a KVM-capable
-          # runner it runs on spiral-vm; otherwise it falls back to QEMU.
-          # make test-wifi boots the same self-test with the ivshmem radio
-          # (spiral-vm --ivshmem, or QEMU's ivshmem-plain as fallback) and the
-          # host radio peer, so the PCI 802.11 frame path is exercised too.
-          # make test-net exercises QEMU's user-network IPv6 router (RS/RA,
-          # SLAAC and link-local/global pings) plus DHCP, IPv4, HTTP and the
-          # socket ABI.
-          make test
-          make test-wifi
-          make test-net
+          set -o pipefail
+          scripts/test.sh 2>&1 | tee /tmp/spiral-test.log
+
+      - name: Run the 802.11 self-test
+        shell: bash
+        run: |
+          set -o pipefail
+          scripts/wifi-test.sh 2>&1 | tee /tmp/spiral-wifi-test.log
+
+      - name: Run the IPv6/network self-test
+        shell: bash
+        run: |
+          set -o pipefail
+          scripts/net-test.sh 2>&1 | tee /tmp/spiral-net-test.log
+
+      - name: Annotate the failing self-test output
+        if: failure()
+        shell: bash
+        run: |
+          # Logs of a public repository still need a sign-in, annotations do not.
+          for log in /tmp/spiral-*.log; do
+            [ -f "$log" ] || continue
+            echo "== $log =="
+            tail -n 40 "$log"
+            tail -n 6 "$log" | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//$'\r'/}"
+            done
+          done
+          exit 1
 
       - name: Build the hybrid ISO
         id: iso
