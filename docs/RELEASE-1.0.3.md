@@ -1,5 +1,9 @@
 ## Spiral OS 1.0.3 highlights
 
+> Historical: this describes 1.0.3. The 1.0.next snapshot adds the 802.11
+> frame codec, the ivshmem PCI test radio and IPv6 router-advertisement/SLAAC
+> tests described in [RELEASE-1.0.next.md](RELEASE-1.0.next.md).
+
 This is a **partial** landing of the requested networking/threading work, not
 the full 1.1.0 feature set.  It is versioned as 1.0.3 because the WiFi item is
 a control-plane implementation over a deterministic test radio: QEMU exposes
@@ -29,10 +33,11 @@ hardware.
 ### WiFi control plane
 
 * `wifi scan`, `wifi connect SSID [PSK]`, `wifi disconnect` and `wifi status`
-  with WPA2-PSK/open-network validation, RSSI/channel reporting and a
+  with PSK/open-network control-plane validation (there is no 802.11 WPA2
+  handshake), RSSI/channel reporting and a
   scan/associate/disconnect state machine.
-* Backend is the deterministic test radio; no 802.11 frames are transmitted
-  and IP traffic still uses the e1000 path.  A hardware driver can replace the
+* Backend is the deterministic test radio; in 1.0.3 no 802.11 frames are
+  transmitted and IP traffic still uses the e1000 path.  A hardware driver can replace the
   backend without changing the callers.
 
 ### Verification

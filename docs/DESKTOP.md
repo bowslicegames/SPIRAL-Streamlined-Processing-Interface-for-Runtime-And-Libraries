@@ -10,7 +10,7 @@ sections behind the Sections window.
 ```
 +------------------------------------------------------------------+
 | [T] Terminal                                     _  []  x        |
-|  Spiral OS 1.0.3 desktop                                          |
+|  Spiral OS 1.0.next desktop                                        |
 |  conch:/ _                                    +----------------+  |
 |                                               | Files          |  |
 |                                               | Up Home New    |  |
@@ -57,7 +57,7 @@ or back buffer: see [Efficiency](#efficiency).
   execute, `INFO` for a package it can only catalogue.
 
 Clicking a package tile runs `app run <slug>` through the shell and shows a
-toast. A host tar published with
+toast. In an `APPS_TAR` build, a host tar published with
 `-fw_cfg name=opt/spiral/apps,file=apps.tar` is unpacked into
 `/home/user/import`, and its executable files are installed at boot. Registry
 and package details are in [COMPATIBILITY.md](COMPATIBILITY.md).
@@ -404,7 +404,7 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 56/56`, including the framebuffer
+2. `make test` reports `SELFTEST: PASS 57/57`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
    count, launcher tile click and on-screen keyboard checks.
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and
@@ -438,9 +438,9 @@ Browser controls. Not verified, and not claimed: real VNC pointer/keyboard
 input (the tests used monitor `sendkey`, mouse moves and synthetic taps), real
 touchscreen hardware, real ATA hardware, power-loss behaviour, USB input, a
 GPU, multi-touch, gestures beyond tap/drag/long-press, sound, restarting
-`core`, real Ethernet hardware, IPv6, HTTPS and simultaneous inbound
-connections (the server accepts one at a time). The release workflow builds
-the ISO and boot-tests it under QEMU from CD-ROM (BIOS); the local desktop
+`core`, real Ethernet hardware, IPv6 routing to an external peer, HTTPS and
+simultaneous inbound connections (the server accepts one at a time). The release workflow builds
+the ISO and boot-tests it under QEMU from CD-ROM on both BIOS and UEFI/OVMF; the local desktop
 tests use QEMU's `-kernel` path.
 
 ## Limitations
@@ -455,7 +455,9 @@ tests use QEMU's `-kernel` path.
 * Storage is one ATA PIO disk, one snapshot filesystem, no partitions, no
   journal and no TRIM; see the failure model above.
 * Networking is IPv4 over one e1000, polled with no receive interrupt, and one
-  inbound HTTP request at a time; IPv6 is link-local/loopback ICMPv6 and UDP6
-  only (no SLAAC, global addressing, IPv6 TCP or DHCPv6). There is no DHCP
-  server, TLS, packet filter language or NAT. WiFi is a scan/associate control
-  plane over a test radio, not an 802.11 hardware driver.
+  inbound HTTP request at a time; IPv6 is link-local/global-SLAAC with RS/RA,
+  ICMPv6 and UDP6, tested against QEMU's user-network IPv6 router and a
+  synthetic external-peer self-test (no real LAN/Internet upstream, IPv6 TCP or
+  DHCPv6). There is no DHCP server, TLS, packet filter language or NAT.
+  WiFi is an 802.11 frame MAC over the QEMU ivshmem test radio or the
+  deterministic fallback, not a hardware 802.11 driver and not WPA2.

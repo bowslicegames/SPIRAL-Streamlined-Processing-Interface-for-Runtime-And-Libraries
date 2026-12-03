@@ -12,7 +12,7 @@ typedef long off_t;
 
 #define SPIRAL_NAME    "Spiral OS"
 #define SPIRAL_SYSNAME "Spiral"
-#define SPIRAL_VERSION "1.0.3"
+#define SPIRAL_VERSION "1.0.next"
 #define SPIRAL_ARCH    "x86_64"
 
 #define PAGE_SIZE 4096ULL
@@ -170,7 +170,6 @@ void arch_sleep_ms(uint64_t ms);
 void arch_set_kernel_stack(uint64_t top);
 void arch_reboot(void);
 void arch_poweroff(void) __attribute__((noreturn));
-void arch_exit_qemu(int code) __attribute__((noreturn));
 void arch_enter_user(uint64_t entry, uint64_t user_rsp, uint64_t kernel_rsp) __attribute__((noreturn));
 void arch_resume(regs_t *tf) __attribute__((noreturn));
 void arch_fpu_save(void *area);

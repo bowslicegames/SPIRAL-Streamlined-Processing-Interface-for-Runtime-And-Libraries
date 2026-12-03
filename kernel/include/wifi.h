@@ -1,10 +1,10 @@
-/* Spiral - WiFi control plane
+/* Spiral - 802.11 MAC and radio drivers
  *
- * The machine has no emulated 802.11 NIC, so this module exposes the same
- * scan/associate/disconnect API a hardware driver would provide and backs it
- * with a deterministic test radio.  The API is the useful part: a future
- * PCI/USB driver can replace the radio backend without changing the shell or
- * desktop callers.  It does not claim to put IPv4/IPv6 over a radio.
+ * QEMU has no hardware 802.11 NIC.  This module builds and parses real
+ * 802.11 management/data frames and carries them over one of two backends:
+ * the PCI ivshmem test radio (when a host peer is present) or a
+ * deterministic in-kernel radio.  Neither claims a hardware Wi-Fi driver or
+ * IP-over-WiFi data path; the shell and desktop use the same API either way.
  */
 #ifndef SPIRAL_WIFI_H
 #define SPIRAL_WIFI_H
@@ -27,11 +27,17 @@ typedef struct {
     bool     present;
     bool     connected;
     bool     secure;
+    bool     pci;
+    bool     deauth_ok;
     char     ssid[WIFI_SSID_MAX];
     char     state[24];
     int8_t   rssi;
     uint8_t  channel;
+    uint8_t  mac[6];
+    uint8_t  bssid[6];
+    uint16_t aid;
     uint32_t scans, connects, failures;
+    uint32_t frames_tx, frames_rx, data_tx, data_rx;
     const char *backend;
 } wifi_info_t;
 
@@ -42,5 +48,12 @@ bool wifi_connect(const char *ssid, const char *psk);
 void wifi_disconnect(void);
 void wifi_status(stream_t *out);
 bool wifi_selftest(void);
+
+/* PCI 802.11 test-radio transport: QEMU ivshmem-plain (1af4:1110).  The
+ * functions return false/-1 when no PCI radio or host peer is present. */
+bool wifi_pci_init(void);
+bool wifi_pci_ready(void);
+long wifi_pci_send(const void *frame, size_t len, void *reply, size_t cap,
+                   uint32_t timeout_ms);
 
 #endif /* SPIRAL_WIFI_H */

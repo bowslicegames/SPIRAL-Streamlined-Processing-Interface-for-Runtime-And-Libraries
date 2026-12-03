@@ -5,7 +5,7 @@
 small, documented, and enforced.
 
 ```
-conch 1.0.3 - type help for builtins, compat for the compatibility matrix
+conch 1.0.next - type help for builtins, compat for the compatibility matrix
 
 conch:/
 ```
@@ -127,6 +127,8 @@ conch:/ ls /bin/hel*
 | `netstat` | adapter state, traffic counters, firewall and open sockets |
 | `sync` | commit the ramfs to the ATA snapshot store now |
 | `store` | disk, capacity, snapshot generation, records and auto-save state |
+| `baseline` | measured hardware baseline targets and limits for this machine |
+| `platform` | firmware, CPU, memory, ACPI, PCI, storage and display details |
 | `app` | `list`, `info NAME`, `install FILE`, `import`, `run NAME`, `remove NAME` |
 | `softboot` | `list` sections, restart one, or `rolling` restart all of them |
 | `desktop` | desktop `status`, `open`/`close` windows, `files`, `edit`, `toast`, `kbd`, `tap`, `perf`, `reset` |
@@ -166,7 +168,7 @@ it explicitly:
 conch:/ sync
 sync: 45135 bytes, 24 records, generation 3, 14 ms
 conch:/ store
-store: /dev/ata0  QEMU HARDDISK
+store: /dev/sda   QEMU HARDDISK (ahci)
   capacity   16380 KiB (65536 sectors)
   snapshot   45135 bytes, 24 records, generation 3, slot A
   free       16274 KiB
@@ -180,12 +182,12 @@ apps: 8 installed under /apps
   ...
 ```
 
-Without a disk, `store` reports `no ATA disk`, `sync` prints an error and exits
+Without a disk, `store` reports `no disk`, `sync` prints an error and exits
 1, and `app install` still works but the package disappears on reboot.
 
 ## Installing and running packages
 
-`app import` re-scans `/home/user/import`, where QEMU's
+`app import` re-scans `/home/user/import`, where an `APPS_TAR` build's
 `-fw_cfg name=opt/spiral/apps,file=apps.tar` inbox is unpacked at boot; the
 boot already installs its executable top-level files. The tar is capped at
 2 MiB; each file still goes through the normal `app install` path and is

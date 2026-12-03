@@ -12,6 +12,16 @@ SECTIONS
         KEEP(*(.multiboot))
     }
 
+    /* Multiboot 2 lives in the first 32 KiB of the image, beside the
+     * Multiboot 1 header, so both loaders can find their header. */
+    .multiboot2 : {
+        KEEP(*(.multiboot2))
+    }
+
+    .mbcopy : {
+        *(.mbcopy)
+    }
+
     .text : ALIGN(16) {
         *(.text .text.*)
     }
@@ -38,5 +48,5 @@ SECTIONS
         *(.eh_frame .eh_frame_hdr)
     }
 
-    ASSERT(_stage1_end < 0x01000000, "stage 1 must stay below the 16 MiB kernel address")
+    ASSERT(_stage1_end < 0x00200000, "stage 1 must stay inside the low 2 MiB identity map")
 }

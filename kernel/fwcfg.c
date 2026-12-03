@@ -11,6 +11,8 @@
 #include "fs.h"
 #include "apps.h"
 
+#ifdef SPIRAL_FWCFG
+
 #define FW_CFG_SELECTOR 0x510
 #define FW_CFG_DATA     0x511
 #define FW_CFG_FILE_DIR 0x19
@@ -111,3 +113,10 @@ int fwcfg_import(void) {
     }
     return 0;
 }
+
+#else
+
+/* A normal image contains no fw_cfg code and never programs ports 0x510/0x511. */
+int fwcfg_import(void) { return 0; }
+
+#endif /* SPIRAL_FWCFG */

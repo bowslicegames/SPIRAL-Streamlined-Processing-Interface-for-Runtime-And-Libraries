@@ -115,7 +115,21 @@ int main(void) {
             rc = -1;
         } else {
             char page[2048];
-            long got = sys_recvfrom((int)fd, page, sizeof page - 1);
+            long got = 0;
+            int found = 0;
+            /* TCP is a stream: a segment boundary can fall anywhere, so a
+             * single recv may return only the response headers.  Read until
+             * the body turns up or the HTTP/1.0 server closes. */
+            for (int tries = 0; tries < 4 && got < (long)sizeof page - 1; tries++) {
+                long k = sys_recvfrom((int)fd, page + got,
+                                      sizeof page - 1 - (u64)got);
+                if (k <= 0) break;
+                got += k;
+                if (contains(page, (int)got, "hello from the host")) {
+                    found = 1;
+                    break;
+                }
+            }
             if (got <= 0) {
                 n = append(out, n, "socktest: recv failed\n");
                 rc = -1;
@@ -124,7 +138,7 @@ int main(void) {
                 n = append(out, n, "socktest: received ");
                 n = append_num(out, n, got);
                 n = append(out, n, " bytes\n");
-                if (contains(page, (int)got, "hello from the host")) {
+                if (found) {
                     if (sys_shutdown((int)fd, 1) != 0) {
                         n = append(out, n, "socktest: shutdown failed\n");
                         rc = -1;

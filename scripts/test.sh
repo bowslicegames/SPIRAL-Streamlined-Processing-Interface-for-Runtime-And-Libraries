@@ -10,13 +10,13 @@ cleanup() { rm -f "$LOG"; }
 trap cleanup EXIT
 
 echo "building self-test image..."
-if ! make BUILD="$BUILD_DIR" CFLAGS_EXTRA=-DSPIRAL_SELFTEST; then
+if ! make BUILD="$BUILD_DIR" CFLAGS_EXTRA='-DSPIRAL_SELFTEST -DSPIRAL_TEST_EXIT'; then
     echo "FAIL: build failed" >&2
     exit 1
 fi
 
 timeout 60 scripts/qemu.sh -kernel "$BUILD_DIR/spiral.elf" -display none \
-    -serial stdio -no-reboot -m 256M -nic none \
+    -serial stdio -no-reboot -m 256M -nic "${NIC:-none}" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1
 
 # QEMU exits with (code << 1) | 1, and timeout may report 124.

@@ -1,17 +1,20 @@
 /* Spiral - Ethernet, ARP, IPv4 and ICMP
  *
- * The NIC is QEMU's e1000 (82540EM), the adapter QEMU wires up for a default
- * `-nic user` on the pc machine.  It is driven by polling: `net_poll()`
- * consumes the receive ring, and every blocking operation pumps it while it
- * waits.  There is no IRQ handler: the NIC is polled from every blocking
- * operation, and scheduler switches happen only at ring-3 boundaries.
+ * Two backends are probed on the PCI bus: an Intel 82540EM (e1000), the
+ * adapter QEMU wires up for a default `-nic user`, and a Realtek RTL8139,
+ * common on real hardware.  Both drive the same Ethernet/ARP/IP stack by
+ * polling: `net_poll()` consumes the receive ring, and every blocking
+ * operation pumps it while it waits.  There is no IRQ handler, so the stack
+ * does not depend on interrupt routing.
  *
- * Layering is deliberately flat: e1000 -> Ethernet -> ARP -> IPv4 ->
- * ICMP/UDP/TCP.  The transmit path shares one 1600-byte frame buffer, and the
- * driver copies into a descriptor buffer before handing it to the device.
+ * Layering is deliberately flat: NIC -> Ethernet -> ARP -> IPv4 ->
+ * ICMP/UDP/TCP.  Each send builds its own frame on the stack and the driver
+ * copies it into a descriptor/ring buffer before handing it to the device, so
+ * a receive-path reply cannot clobber an in-flight transmit.
  */
 #include "net_internal.h"
 #include "net6.h"
+#include "pci.h"
 
 /* ---------------------------------------------------------------- byte order */
 
@@ -90,7 +93,6 @@ static net_info_t ni;
 static volatile uint8_t *nic_mmio;
 static bool in_rx, in_poll;
 static uint64_t last_link_ms;
-static uint8_t ip_tx[NET_FRAME_MAX];
 static uint8_t arp_tx[64];
 static uint16_t ip_id;
 
@@ -186,18 +188,6 @@ bool net_is_broadcast(const uint8_t ip[4]) {
 
 /* ------------------------------------------------------------------ PCI/e1000 */
 
-static uint32_t pci_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
-    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) |
-                    ((uint32_t)fn << 8) | (off & 0xFC));
-    return inl(0xCFC);
-}
-
-static void pci_write32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t v) {
-    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) |
-                    ((uint32_t)fn << 8) | (off & 0xFC));
-    outl(0xCFC, v);
-}
-
 #define E1000_VENDOR 0x8086
 #define E1000_DEVICE 0x100E
 
@@ -251,6 +241,47 @@ static e1000_tx_desc_t tx_desc[TX_DESC] __attribute__((aligned(16)));
 static uint8_t rx_buf[RX_DESC][2048] __attribute__((aligned(16)));
 static uint8_t tx_buf[TX_DESC][2048] __attribute__((aligned(16)));
 static uint32_t rx_tail, tx_head;
+
+/* A second backend: the RTL8139 (Realtek) family is common on real
+ * machines and has its own 8 KiB+16 receive ring.  The rest of the stack
+ * (ARP/IP/TCP/HTTP) is identical, so one net_info_t describes either NIC. */
+typedef enum { NIC_NONE = 0, NIC_E1000, NIC_RTL8139 } nic_kind_t;
+static nic_kind_t nic_kind;
+static uint16_t   nic_io;
+
+#define RTL_VENDOR 0x10EC
+#define RTL_DEVICE 0x8139
+
+#define RTL_IDR0    0x00
+#define RTL_TSD0    0x10
+#define RTL_TSAD0   0x20
+#define RTL_RBSTART 0x30
+#define RTL_CR      0x37
+#define RTL_CAPR    0x38
+#define RTL_CBR     0x3A
+#define RTL_IMR     0x3C
+#define RTL_ISR     0x3E
+#define RTL_TCR     0x40
+#define RTL_RCR     0x44
+#define RTL_CONFIG1 0x52
+#define RTL_BMSR    0x64   /* Basic Mode Status: bit 2 is link status */
+
+#define RTL_CR_RST (1u << 4)
+#define RTL_CR_RE  (1u << 3)
+#define RTL_CR_TE  (1u << 2)
+
+#define RTL_RX_SIZE (8192u + 16u)
+static uint8_t rtl_rx[RTL_RX_SIZE] __attribute__((aligned(16)));
+static uint8_t rtl_tx[4][2048] __attribute__((aligned(16)));
+static uint32_t rtl_rx_ptr;
+static uint8_t  rtl_tx_next;
+
+static inline uint8_t  ri8(uint16_t off) { return inb((uint16_t)(nic_io + off)); }
+static inline uint16_t ri16(uint16_t off) { return inw((uint16_t)(nic_io + off)); }
+static inline uint32_t ri32(uint16_t off) { return inl((uint16_t)(nic_io + off)); }
+static inline void rw8(uint16_t off, uint8_t v) { outb((uint16_t)(nic_io + off), v); }
+static inline void rw16(uint16_t off, uint16_t v) { outw((uint16_t)(nic_io + off), v); }
+static inline void rw32(uint16_t off, uint32_t v) { outl((uint16_t)(nic_io + off), v); }
 
 static inline uint32_t nic_read(uint32_t reg) {
     return *(volatile uint32_t *)(nic_mmio + reg);
@@ -334,8 +365,12 @@ static void e1000_mac(void) {
 }
 
 static bool e1000_send(const void *data, size_t len);
+static bool rtl_send(const void *data, size_t len);
+static void eth_input(const uint8_t *frame, size_t len);
 
-bool net_link_send(const void *data, size_t len) { return e1000_send(data, len); }
+bool net_link_send(const void *data, size_t len) {
+    return nic_kind == NIC_RTL8139 ? rtl_send(data, len) : e1000_send(data, len);
+}
 
 static bool e1000_send(const void *data, size_t len) {
     if (!ni.present || len > 1514) return false;
@@ -405,30 +440,148 @@ static bool e1000_init(void) {
     return true;
 }
 
+/* ------------------------------------------------------------- rtl8139 */
+
+static void rtl_mac(void) {
+    for (int i = 0; i < 6; i++) ni.mac[i] = ri8((uint16_t)(RTL_IDR0 + i));
+    bool zero = true, ones = true;
+    for (int i = 0; i < 6; i++) {
+        if (ni.mac[i]) zero = false;
+        if (ni.mac[i] != 0xFF) ones = false;
+    }
+    if (zero || ones) {
+        static const uint8_t fallback[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+        memcpy(ni.mac, fallback, 6);
+    }
+}
+
+static bool rtl_link_up(void) {
+    /* BMSR bit 2 (Link Status) is the PHY's current link state; unlike the
+     * old unconditional flag this reports an unplugged cable as down. */
+    return (ri16(RTL_BMSR) & (1u << 2)) != 0;
+}
+
+static bool rtl_init(void) {
+    rw8(RTL_CONFIG1, 0x00);          /* not in low-power mode */
+    rw8(RTL_CR, RTL_CR_RST);
+    for (int i = 0; i < 200000 && (ri8(RTL_CR) & RTL_CR_RST); i++) io_wait();
+    if (ri8(RTL_CR) & RTL_CR_RST) return false;
+
+    rw16(RTL_IMR, 0);
+    rw16(RTL_ISR, 0xFFFF);
+    rtl_mac();
+
+    rtl_rx_ptr = 0;
+    rtl_tx_next = 0;
+    memset(rtl_rx, 0, sizeof rtl_rx);
+    memset(rtl_tx, 0, sizeof rtl_tx);
+
+    rw32(RTL_TCR, 0x03000700);
+    rw32(RTL_RCR, 0x0000000F);       /* 8K+16 ring (no wrap), accept all */
+    rw32(RTL_RBSTART, (uint32_t)(uintptr_t)rtl_rx);
+    /* CAPR holds the last-read offset minus 16; QEMU (and the datasheet)
+     * add 16 when it latches the register, so 0 would mean a read pointer
+     * of 16 and only 16 free bytes.  Ring-size - 16 maps to offset 0. */
+    rw16(RTL_CAPR, (uint16_t)(8192 - 16));
+    for (int i = 0; i < 4; i++) rw32((uint16_t)(RTL_TSD0 + i * 4), 0);
+
+    rw8(RTL_CR, RTL_CR_RE | RTL_CR_TE);
+    for (int i = 0; i < 10000; i++) io_wait();
+    ni.link_up = rtl_link_up();
+    return true;
+}
+
+static bool rtl_send(const void *data, size_t len) {
+    if (!ni.present || nic_kind != NIC_RTL8139 || len > 1514) return false;
+    uint8_t slot = rtl_tx_next;
+    uint32_t base = (uint32_t)(uintptr_t)rtl_tx[slot];
+    memcpy(rtl_tx[slot], data, len);
+    rw32((uint16_t)(RTL_TSAD0 + slot * 4), base);
+    /* The size field hands the descriptor to the NIC; TOK (bit 15) comes
+     * back when the frame has been transmitted.  OWN (bit 13) is driven by
+     * the controller, not by the host. */
+    rw32((uint16_t)(RTL_TSD0 + slot * 4), (uint32_t)(len & 0x1FFF));
+    uint32_t tsd = (uint16_t)(RTL_TSD0 + slot * 4);
+    for (int spin = 0; spin < 4000000; spin++) {
+        uint32_t v = ri32((uint16_t)tsd);
+        if (v & (1u << 15)) break;          /* TOK: transmitted */
+        if (v & (1u << 14)) break;          /* TUN: underrun */
+        cpu_relax();
+    }
+    uint32_t v = ri32((uint16_t)tsd);
+    if (!(v & (1u << 15))) { ni.tx_errors++; return false; }
+    rtl_tx_next = (uint8_t)((slot + 1) % 4);
+    ni.tx_packets++;
+    ni.tx_bytes += len;
+    return true;
+}
+
+static void rtl_poll(void) {
+    if (!ni.present || nic_kind != NIC_RTL8139 || in_rx) return;
+    in_rx = true;
+    for (int guard = 0; guard < 64; guard++) {
+        uint16_t cbr = ri16(RTL_CBR);
+        if (cbr == (uint16_t)rtl_rx_ptr) break;
+        uint32_t p = rtl_rx_ptr & 8191u;
+        uint16_t status = (uint16_t)(rtl_rx[p] | (rtl_rx[(p + 1) & 8191u] << 8));
+        uint16_t len = (uint16_t)(rtl_rx[(p + 2) & 8191u] |
+                                  (rtl_rx[(p + 3) & 8191u] << 8));
+        if (!(status & 1u) || len < 4 || len > RTL_RX_SIZE) {
+            ni.rx_dropped++;
+            rtl_rx_ptr = (rtl_rx_ptr + 4) & ~3u;
+            if (rtl_rx_ptr >= 8192) rtl_rx_ptr -= 8192;
+            rw16(RTL_CAPR, (uint16_t)(rtl_rx_ptr - 16));
+            continue;
+        }
+        uint16_t flen = (uint16_t)(len - 4);   /* strip the Ethernet CRC */
+        if (flen >= 14 && flen <= NET_FRAME_MAX) {
+            uint8_t frame[NET_FRAME_MAX];
+            for (uint16_t i = 0; i < flen; i++)
+                frame[i] = rtl_rx[(p + 4 + i) & 8191u];
+            ni.rx_packets++;
+            ni.rx_bytes += flen;
+            eth_input(frame, flen);
+        } else {
+            ni.rx_dropped++;
+        }
+        rtl_rx_ptr = (rtl_rx_ptr + 4 + len + 3) & ~3u;
+        if (rtl_rx_ptr >= 8192) rtl_rx_ptr -= 8192;
+        rw16(RTL_CAPR, (uint16_t)(rtl_rx_ptr - 16));
+    }
+    in_rx = false;
+}
+
+/* Find either backend on the PCI bus.  The first matching function wins:
+ * an Intel 82540EM (e1000) or a Realtek RTL8139.  Both are real adapter
+ * families, so this is not a test-machine-only path. */
 static bool nic_probe(void) {
-    for (uint8_t bus = 0; bus < 8; bus++) {
-        for (uint8_t dev = 0; dev < 32; dev++) {
-            for (uint8_t fn = 0; fn < 8; fn++) {
-                uint32_t id = pci_read32(bus, dev, fn, 0);
-                if ((id & 0xFFFFu) == 0xFFFFu) continue;
-                if ((id & 0xFFFFu) != E1000_VENDOR || (id >> 16) != E1000_DEVICE)
-                    continue;
-                uint32_t bar = pci_read32(bus, dev, fn, 0x10);
-                if (bar & 1u) return false;             /* I/O BAR: not an e1000 */
-                uint64_t phys = bar & 0xFFFFFFF0u;
-                if (((bar >> 1) & 3u) == 2u)
-                    phys |= (uint64_t)(pci_read32(bus, dev, fn, 0x14) & 0xFFFFFFF0u) << 32;
-                if (!phys) return false;
-                uint32_t cmd = pci_read32(bus, dev, fn, 0x04) & 0xFFFFu;
-                pci_write32(bus, dev, fn, 0x04, cmd | 0x6u);   /* memory + bus master */
-                ni.irq = (uint8_t)(pci_read32(bus, dev, fn, 0x3C) & 0xFFu);
-                ni.vendor = E1000_VENDOR;
-                ni.device = E1000_DEVICE;
-                uint64_t virt = NET_WINDOW + (phys & 0x1FFFFFULL);
-                if (!map_mmio(NET_WINDOW, phys)) return false;
-                nic_mmio = (volatile uint8_t *)virt;
-                return true;
-            }
+    /* pci_init() has already enumerated every bus, through ECAM when ACPI
+     * provides it, so a NIC behind a bridge or on a high bus is visible. */
+    const pci_dev_t *d = pci_find_id(E1000_VENDOR, E1000_DEVICE, 0);
+    if (d && !d->bar_io[0] && d->bar_phys[0]) {
+        uint64_t phys = d->bar_phys[0];
+        pci_enable(d, false, true, true);       /* memory + bus master */
+        ni.irq = d->irq;
+        ni.vendor = E1000_VENDOR;
+        ni.device = E1000_DEVICE;
+        uint64_t virt = NET_WINDOW + (phys & 0x1FFFFFULL);
+        if (!map_mmio(NET_WINDOW, phys)) return false;
+        nic_mmio = (volatile uint8_t *)virt;
+        nic_kind = NIC_E1000;
+        return true;
+    }
+
+    d = pci_find_id(RTL_VENDOR, RTL_DEVICE, 0);
+    if (d && d->bar_io[0] && d->bar_phys[0] <= 0xFFFFu) {
+        uint16_t io = (uint16_t)d->bar_phys[0];
+        if (io && io != 0xFFFFu) {
+            pci_enable(d, true, false, true);   /* I/O + bus master */
+            ni.irq = d->irq;
+            ni.vendor = RTL_VENDOR;
+            ni.device = RTL_DEVICE;
+            nic_io = io;
+            nic_kind = NIC_RTL8139;
+            return true;
         }
     }
     return false;
@@ -486,7 +639,7 @@ static void arp_request(const uint8_t ip[4]) {
     memcpy(arp->sha, ni.mac, 6);
     memcpy(arp->spa, ni.ip, 4);
     memcpy(arp->tpa, ip, 4);
-    e1000_send(arp_tx, sizeof *eth + sizeof *arp);
+    net_link_send(arp_tx, sizeof *eth + sizeof *arp);
 }
 
 static bool arp_resolve(const uint8_t ip[4], uint8_t mac[6], uint32_t timeout_ms) {
@@ -530,7 +683,7 @@ static void arp_input(const uint8_t *pkt, size_t len) {
     memcpy(out->spa, ni.ip, 4);
     memcpy(out->tha, arp->sha, 6);
     memcpy(out->tpa, arp->spa, 4);
-    e1000_send(arp_tx, sizeof *eth + sizeof *out);
+    net_link_send(arp_tx, sizeof *eth + sizeof *out);
 }
 
 /* ---------------------------------------------------------------------- IPv4 */
@@ -572,8 +725,12 @@ bool net_ip_send(uint8_t proto, const uint8_t dst[4], const void *payload, size_
     size_t total = sizeof(ip_hdr_t) + len;
     if (sizeof(eth_hdr_t) + total > NET_FRAME_MAX) return false;
 
-    eth_hdr_t *eth = (eth_hdr_t *)ip_tx;
-    ip_hdr_t *ip = (ip_hdr_t *)(ip_tx + sizeof *eth);
+    /* A per-call frame: arp_resolve() below pumps the receive path, and an
+     * inbound packet can call net_ip_send() again before this function sends.
+     * A single static buffer would let that inner call overwrite this frame. */
+    uint8_t frame[NET_FRAME_MAX];
+    eth_hdr_t *eth = (eth_hdr_t *)frame;
+    ip_hdr_t *ip = (ip_hdr_t *)(frame + sizeof *eth);
     memset(eth, 0, sizeof *eth);
     eth->type = be16(ETH_IP);
     memcpy(eth->src, ni.mac, 6);
@@ -608,7 +765,7 @@ bool net_ip_send(uint8_t proto, const uint8_t dst[4], const void *payload, size_
         if (!arp_resolve(hop, mac, 600)) return false;
         memcpy(eth->dst, mac, 6);
     }
-    return e1000_send(ip_tx, sizeof *eth + total);
+    return net_link_send(frame, sizeof *eth + total);
 }
 
 static bool dst_is_us(const uint8_t dst[4]) {
@@ -703,7 +860,8 @@ bool net_connecting;   /* a blocking connect must not service inbound HTTP */
 
 void net_poll(void) {
     if (!ni.present) return;
-    e1000_poll();
+    if (nic_kind == NIC_RTL8139) rtl_poll();
+    else e1000_poll();
     lo_poll();
     if (in_poll) return;            /* already inside the outer poll */
     in_poll = true;
@@ -712,8 +870,10 @@ void net_poll(void) {
     uint64_t now = arch_ticks_ms();
     if (now - last_link_ms >= 1000) {
         last_link_ms = now;
-        ni.link_up = (nic_read(E1000_STATUS) & 2u) != 0;
+        if (nic_kind == NIC_RTL8139) ni.link_up = rtl_link_up();
+        else ni.link_up = (nic_read(E1000_STATUS) & 2u) != 0;
     }
+    net6_poll();
     in_poll = false;
 }
 
@@ -721,6 +881,8 @@ void net_poll(void) {
 
 static void net_clear_state(void) {
     memset(&ni, 0, sizeof ni);
+    nic_kind = NIC_NONE;
+    nic_io = 0;
     memcpy(ni.model, "none", 4);
     strncpy(ni.dhcp_state, "offline", sizeof ni.dhcp_state - 1);
     arp_clear();
@@ -733,19 +895,33 @@ bool net_init(void) {
     net_clear_state();
     net6_init();
     nic_mmio = NULL;
+    nic_kind = NIC_NONE;
+    nic_io = 0;
     last_link_ms = arch_ticks_ms();
 
     if (!nic_probe()) {
-        kprintf("[ .. ] no e1000 network adapter\n");
+        kprintf("[ .. ] no network adapter (e1000 or rtl8139)\n");
         return false;
     }
-    if (!e1000_init()) {
-        kprintf("[warn] e1000 initialisation failed\n");
-        nic_mmio = NULL;
-        return false;
+    if (nic_kind == NIC_RTL8139) {
+        if (!rtl_init()) {
+            kprintf("[warn] rtl8139 initialisation failed\n");
+            nic_io = 0;
+            nic_kind = NIC_NONE;
+            return false;
+        }
+        ni.present = true;
+        strncpy(ni.model, "rtl8139", sizeof ni.model - 1);
+    } else {
+        if (!e1000_init()) {
+            kprintf("[warn] e1000 initialisation failed\n");
+            nic_mmio = NULL;
+            nic_kind = NIC_NONE;
+            return false;
+        }
+        ni.present = true;
+        strncpy(ni.model, "e1000", sizeof ni.model - 1);
     }
-    ni.present = true;
-    strncpy(ni.model, "e1000", sizeof ni.model - 1);
     net6_init();
     ni.dhcp = true;
     strncpy(ni.dhcp_state, "discovering", sizeof ni.dhcp_state - 1);
@@ -864,7 +1040,7 @@ static void mac_text(char *buf, size_t cap) {
 
 void net_status(stream_t *out) {
     if (!ni.present) {
-        stream_printf(out, "network: no adapter (e1000 not found)\n");
+        stream_printf(out, "network: no supported adapter (Intel 82540EM or RTL8139)\n");
         return;
     }
     char mac[24], ip[20], mask[20], gw[20], dns[20];

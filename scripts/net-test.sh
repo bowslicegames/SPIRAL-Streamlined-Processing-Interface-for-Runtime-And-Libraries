@@ -10,6 +10,10 @@
 set -e
 cd "$(dirname "$0")/.."
 
+# Default is the Intel 82540EM model; `test-net-rtl` sets NIC_DEVICE=rtl8139
+# so the same end-to-end checks run on the second backend.
+NIC_DEVICE=${NIC_DEVICE:-e1000}
+
 make >/dev/null
 
 for port in 18099 18080; do
@@ -49,11 +53,15 @@ trap cleanup EXIT INT TERM
     sleep 4;  printf 'ping 10.0.2.2 2\r'
     sleep 5;  printf 'http serve 8080\r'
     sleep 3;  printf 'http get http://127.0.0.1:8080/\r'
-    sleep 11; printf 'poweroff\r'
+    sleep 2;  printf 'ipv6 status\r'
+    sleep 2;  printf 'ipv6 ping fe80::2 1\r'
+    sleep 3;  printf 'ipv6 ping fec0::2 1\r'
+    sleep 2;  printf 'ipv6 status\r'
+    sleep 5;  printf 'poweroff\r'
 } | timeout 70 scripts/qemu.sh -kernel build/spiral.elf -display none -serial stdio \
         -no-reboot -m 256M \
         -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080 \
-        -device e1000,netdev=n0 > "$LOG" 2>&1 &
+        -device "$NIC_DEVICE,netdev=n0" > "$LOG" 2>&1 &
 QPID=$!
 
 # The guest starts its server about 19 s after launch.
@@ -84,6 +92,11 @@ check 'socktest: ok' 'Linux socket ABI (socket/connect/send/recv)'
 check 'bytes from 10\.0\.2\.2' 'ICMP ping reply'
 check 'http: serving /home/user/www on port 8080' 'inbound HTTP server listening'
 check 'Spiral OS is serving this page' 'loopback HTTP got the page'
+check 'global fec0:' 'IPv6 SLAAC global address'
+check 'router fe80::2' 'IPv6 RA router'
+check 'bytes from fe80::2' 'IPv6 link-local ping'
+check 'bytes from fec0::2' 'IPv6 global ping'
+check 'ra [1-9]' 'IPv6 router advertisement received'
 
 if [ "$STATUS" = 200 ] && grep -q 'Spiral OS is serving this page' "$BODY"; then
     printf '  ok    host fetched the guest web server (HTTP %s)\n' "$STATUS"

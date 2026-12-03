@@ -5,17 +5,18 @@ ring-3 process running a Linux, Windows, Darwin or Android binary, and back.
 
 ## 1. Boot chain
 
-### Stage 1: `kernel/boot32.S` (32-bit, Multiboot1)
+### Stage 1: `kernel/boot32.S` (32-bit, Multiboot 1 + 2)
 
-QEMU's `-kernel` loader and GRUB both require a 32-bit entry for a Multiboot1
-image, while the kernel is 64-bit. The build therefore produces a two-stage
-image:
+Multiboot loaders (QEMU's `-kernel`, GRUB BIOS and GRUB UEFI) require a
+32-bit entry, while the kernel is 64-bit. The image carries both Multiboot 1
+and Multiboot 2 headers, so either family of loader can start it. The build
+therefore produces a two-stage image:
 
 1. `build/spiral.elf` is a 32-bit ELF linked at `0x00100000` containing
    `boot32.o` plus the 64-bit kernel as an embedded binary blob
    (`kernel64.bin`, linked at `0x01000000`).
-2. `boot32.S` passes the Multiboot handoff registers through (`kmain` warns on
-   any magic other than `0x2BADB002`), copies the blob to `0x01000000`,
+2. `boot32.S` passes the Multiboot handoff registers through (`kmain` accepts
+   `0x2BADB002` and `0x36D76289`), copies the blob to `0x01000000`,
    zeroes the bootstrap page tables, builds four-level page tables, sets
    `CR4.PAE`, `EFER.LME`/`EFER.NXE`, enables paging, loads a GDT with a 64-bit
    code segment, and far-jumps into long mode.
@@ -230,9 +231,14 @@ sandbox for this persona.
 * `stream_t` abstracts files, pipes (64 KiB to start, growing to 4 MiB), the console, and null
   sinks. Builtins and processes write through streams, which is what makes
   `cmd > file`, `cmd | cmd` and captures in the self-test work uniformly.
-* **Persistent store.** `ata.c` drives the primary-master ATA disk with polled
-  PIO (IDENTIFY, LBA28 and LBA48, flush; LBA48 is used whenever advertised).
-  `fwcfg.c` reads QEMU's host-published tar into `/home/user/import`.
+* **Persistent store.** `block.c` gives the store one 512-byte-sector
+  interface over whichever disk probed: `ata.c` (polled PIO, LBA28/LBA48),
+  `ahci.c` (polled SATA with PRDT DMA) or `nvme.c` (polled queue pairs with
+  PRP1 transfers and 4K-namespace read-modify-write). `block_primary()` picks
+  the first usable disk, so the store does not assume a controller.
+  `fwcfg.c` reads an optional host-published tar (QEMU's fw_cfg, when the
+  test harness provides one) into `/home/user/import`; it is compiled only
+  into an `APPS_TAR` build, and the normal boot never requires it.
   `store.c` keeps a 512-byte
   `SPIRALFS` superblock in sectors 0/1 and two independent snapshot slots from
   sector 16, each a stream of `RECR` records (type, path, length, bytes) ended
@@ -275,18 +281,19 @@ the network stack's parsers and socket table, the desktop and its window
 state, the desktop's own framebuffer/taskbar/Files/editor/launcher/on-screen-
 keyboard checks, a preemptive fork pair that must interleave, a per-process
 FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
-`wait4` with exit status, cooperative kernel-thread scheduling, IPv6 loopback
-and UDP6, WiFi scan/associate state, and a final heap consistency check. `scripts/test.sh` builds with
+`wait4` with exit status, cooperative kernel-thread scheduling, IPv6 loopback/
+link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
+frames, and a final heap consistency check. `scripts/test.sh` builds with
 `-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
-`SELFTEST: PASS`.
+`SELFTEST: PASS 57/57`.
 
 ## 10. Display, input and restartable sections
 
 ### Framebuffer and compositor
 
 `gfx_init` asks the Multiboot loader for a linear framebuffer and, if there is
-none, programs Bochs VBE through the DISPI ports (QEMU stdvga); no VBE
-real-mode call is needed. The mode is 1024x768x32 and the framebuffer is
+none, programs Bochs VBE through the DISPI ports (the legacy VGA interface
+QEMU's stdvga also implements); no VBE real-mode call is needed. The mode is 1024x768x32 and the framebuffer is
 reached through the kernel's 2 MiB pages. `gfx.c` provides clipped fills,
 lines, rounded frames, 8x8 text from `font8x8.c`, and save/restore of the
 small rectangle under the pointer.
@@ -324,21 +331,29 @@ not restartable rather than pretended. See [DESKTOP.md](DESKTOP.md).
 ## 11. Networking, IPv6, WiFi and kernel threads
 
 IPv6 lives in `net6.c`: it parses and formats 128-bit addresses, derives a
-link-local address from the e1000 MAC, answers neighbour solicitation, and
-implements ICMPv6 echo and UDP6. `::1` is a real internal loopback path. IPv6
-TCP, SLAAC, DHCPv6 and global address assignment are not implemented.
+link-local address from the NIC MAC, answers neighbour solicitation, and
+implements ICMPv6 echo, router solicitation/advertisements/SLAAC and UDP6.
+`::1` is a real
+internal loopback path. `make test-net` drives RS/RA/SLAAC and pings through
+QEMU's user-network IPv6 router; the self-test also drives ND, echo and UDP6
+against a synthetic external L2 peer. IPv6 TCP, DHCPv6 and a real LAN/Internet
+upstream router are not implemented.
 
 Kernel threads live in `kthread.c`: each has its own 16 KiB kernel stack and a
 saved `kernel_ctx_t`, and switches only at an explicit `kthread_yield()` or
 exit. The process timer does not preempt them while they hold kernel state.
 
-WiFi is a control plane in `wifi.c`: scan, associate, disconnect and status are
-implemented against a deterministic test radio. There is no 802.11 device in
-QEMU and no PCI/USB wireless driver, so the module deliberately does not claim
-an IP-over-WiFi data path.
+WiFi is an 802.11 MAC in `wifi.c` with a frame codec in `wifi80211.c`:
+probe/auth/association/data frames are built and parsed with FCS. QEMU has no
+802.11 NIC, so `wifi_pci.c` uses its `ivshmem-plain` PCI BAR as a test radio
+transport to `tools/wifi-peer.py`; without that peer the module falls back to a
+deterministic in-kernel radio. There is no hardware Wi-Fi driver, WPA2
+handshake or IP-over-WiFi data path.
 
-`net.c`, `net_sock.c` and `net_http.c` are one IPv4 stack behind an e1000
-driver. The PCI function's MMIO BAR is mapped through a PML4 window at
+`net.c`, `net_sock.c` and `net_http.c` are one IPv4 stack behind either an
+e1000 (Intel 82540EM, MMIO BAR) or an RTL8139 (Realtek, I/O BAR) driver;
+`nic_probe` picks whichever PCI function is present and both feed the same
+`eth_input`/`net_link_send` path. The e1000's MMIO BAR is mapped through a PML4 window at
 `0xFFFF900000000000`; RX/TX descriptor rings live in the identity-mapped
 kernel area and the NIC is polled, never interrupt-driven.
 

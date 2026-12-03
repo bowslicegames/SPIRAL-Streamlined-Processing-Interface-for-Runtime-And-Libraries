@@ -3,6 +3,10 @@
 **A compatibility-first operating system: one small 64-bit kernel, one native
 shell, and a set of personality layers that run foreign binaries in ring 3.**
 
+The measured hardware baseline and the Windows comparison are in
+[docs/BASELINE.md](docs/BASELINE.md); the 31-section roadmap is in
+[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
+
 Spiral OS is written from scratch: its own Multiboot stage 1, long-mode entry,
 GDT/TSS, IDT, interrupt controllers, page-table management, heap, ramfs, system
 call entry, process isolation, four binary personalities, a windowed desktop,
@@ -13,19 +17,22 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (440300 bytes)
+image: build/spiral.elf (547432 bytes)
 [ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
 [ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: QEMU Virtual CPU version 2.5+
-[ ok ] heap 3988 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 81920 bytes -> ramfs, 19 files
-[ .. ] no ATA disk: ramfs only, /home is volatile
+[ ok ] heap 3874 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 174080 bytes -> ramfs, 26 files
+[ .. ] no disk: ramfs only, /home is volatile
+[ ok ] platform multiboot1 firmware, loader qemu, 255 MiB, ACPI present, PCI 6 devices
+[ ok ] network: e1000 52:54:00:12:34:56, link up
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in
-[ ok ] sections: console fs storage input graphics shell desktop personas
+[ ok ] sections: console fs storage network input graphics shell desktop personas
 [ ok ] desktop: 1024x768x32 bochs-vbe, mouse + keyboard + touch
-[ ok ] conch shell ready, boot complete at 3 ms
+[ ok ] conch shell ready, boot complete at 47 ms
+[ ok ] baseline 8/8 required targets met (47 ms, 255 MiB RAM, multiboot1 firmware)
 ```
 
 ## Is this a Linux distribution?
@@ -35,9 +42,9 @@ links no libc: `readelf -d build/spiral.elf` reports no dynamic section and
 `nm -u build/spiral.elf` lists no undefined symbols. The boot path and runtime
 are all in this repository:
 
-* `kernel/boot32.S`, `kernel/boot64.S` — Spiral's own Multiboot stage 1,
+* `kernel/boot32.S`, `kernel/boot64.S` — Spiral's own Multiboot 1+2 stage 1,
   page-table setup and long-mode entry (no GRUB or Linux boot code in the
-  image; QEMU's loader is the tested path)
+  image; any Multiboot loader can start it, and QEMU/GRUB are both tested)
 * `kernel/*.c` — kernel, heap and frame allocators, ramfs, syscall entry,
   process isolation, interrupt handling
 * `kernel/string.c` — Spiral's own freestanding C library (`memcpy`, `strlen`,
@@ -53,12 +60,18 @@ not lineage. The system name reported by `uname -s` is the single word
 
 Build-time externals are the toolchain (GCC, binutils, objcopy), GNU Make,
 Python 3 for the payload generators, and QEMU as the test machine. The image is
-a Multiboot 1 ELF, not a boot sector: QEMU's `-kernel` loader loads the 32-bit
-stage 1, which then builds the page tables and enters the 64-bit kernel. A
-Multiboot-capable loader such as GRUB works too: the `Release ISO` workflow
-builds `spiral-os-<version>.iso` with `grub-mkrescue` and boot-tests it from
-CD-ROM. It is a BIOS/CSM image (x86_64); there is no UEFI path and no
-bare-metal installer.
+a Multiboot 1+2 ELF, not a boot sector: any compliant loader (QEMU's `-kernel`,
+GRUB BIOS or GRUB UEFI) enters the 32-bit stage 1, which builds the page
+tables and enters the 64-bit kernel. The image does not depend on QEMU: it uses
+ACPI, PCI (legacy or ECAM) and IDE/AHCI/NVMe through their standard
+interfaces, and reports missing hardware instead of faking it. `make iso` builds a hybrid BIOS/UEFI ISO with `scripts/mkiso.sh`; `make test-iso`
+boots `build/spiral.iso` under BIOS and UEFI/OVMF, and the `Release ISO`
+workflow copies it to `spiral-os-<version>.iso` and boot-tests both paths from
+CD-ROM. The
+measured hardware baseline and the Windows comparison are in
+[docs/BASELINE.md](docs/BASELINE.md); the 31-section roadmap is in
+[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). There is no bare-metal
+installer.
 
 ## What actually runs
 
@@ -125,13 +138,18 @@ one row at a time. A thousand idle presents produce zero frames.
   installs an app bundle, so package management does not need the shell. The
   editor loads up to 16 KiB, saves with `Ctrl+S`, and reports whether the save
   reached the disk.
-* **Network and Browser.** An e1000 driver with an IPv4 stack (ARP, ICMP,
-  UDP, TCP, DHCP, DNS, HTTP) and an IPv6 foundation (link-local addresses,
-  ICMPv6 echo, neighbour discovery, UDP6 and `::1`) run entirely by polling
-  from idle time. `ipv6 status`, `ipv6 ping` and `ping6` expose the new stack.
-  The WiFi control plane supports scan, WPA2/open association, disconnect and
-  status over a deterministic test radio; QEMU has no 802.11 device, so no
-  wireless frames or IP-over-WiFi path is claimed. The
+* **Network and Browser.** Intel 82540EM (e1000) and RTL8139 drivers with one IPv4 stack (ARP, ICMP,
+  UDP, TCP, DHCP, DNS, HTTP) and an IPv6 stack (link-local addresses,
+  ICMPv6 echo, neighbour discovery, router solicitation and advertisements,
+  SLAAC global addresses, UDP6 and `::1`) run entirely by polling from idle time.
+  `ipv6 status`, `ipv6 ping` and `ping6` expose it; `make test-net` uses
+  QEMU's user-network IPv6 router, and the self-test also uses a synthetic
+  external L2 peer. The WiFi MAC builds and parses real
+  802.11 management/data frames (probe, auth, association, data + FCS), and
+  the QEMU `ivshmem-plain` PCI test radio carries them to a host peer; the
+  in-kernel radio is the no-peer fallback. The PSK is a control-plane string
+  comparison, not WPA2, and there is still no hardware Wi-Fi driver or
+  IP-over-WiFi path. The
   Network window shows the adapter, address, gateway/DNS, traffic and open
   sockets, and edits all of them: renew DHCP, set a static address/prefix and
   gateway, set the resolver, toggle the inbound, outbound and ICMP firewall, ping a host,
@@ -143,8 +161,10 @@ one row at a time. A thousand idle presents produce zero frames.
   stack backs the Linux socket ABI (`socket`, `connect`, `accept`, `bind`,
   `listen`, `sendto`, `recvfrom`, `getsockname`, `getpeername`, `shutdown`).
   Files can rename a file and uninstall a package from `/apps`; System offers
-  `Restart` and `Power off`. IPv6, HTTPS/TLS, raw sockets and a DHCP server are
-  **not** implemented.
+  `Restart` and `Power off`. IPv6 TCP, DHCPv6, upstream routing, HTTPS/TLS,
+  raw sockets and a DHCP server are **not** implemented; the IPv6
+  link-local/SLAAC, ICMPv6, ND and UDP6 path is a tested foundation, not a
+  full upstream stack.
 * **Persistent storage.** An ATA PIO driver (primary master, LBA28/48) backs a
   two-slot whole-tree snapshot store with header and payload CRC32s. The
   newest valid slot replaces the initrd tree at boot in one detached restore
@@ -184,36 +204,42 @@ heap (260 KiB peak) and four 4 KiB frames; the allocators are fixed at 4 MiB of
 heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
-`app install` were exercised across reboots; `make test` reports 56/56 and
-`make test-net` exercises DHCP, ping, outbound HTTP, the Linux socket ABI and
-the inbound HTTP server in one boot. The
+`app install` were exercised across reboots; `make test` reports 57/57 and
+`make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
+outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot. The
 exact procedures and the things **not** verified (real VNC input, real touch
 or ATA hardware, power loss) are listed in [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Build and run
 
-Requirements: `gcc`, `ld`, `objcopy`, GNU `make`, `python3`, and QEMU (`qemu-system-x86_64`).
+Requirements: `gcc`, `ld`, `objcopy`, GNU `make`, `python3`, QEMU (`qemu-system-x86_64`) for the test machine, and `grub-mkimage`/`grub-mkstandalone` (`grub-pc-bin`, `grub-efi-amd64-bin`), `xorriso` and `mtools` for `make iso`. `make test-iso` also needs OVMF (`ovmf`).
 No cross-compiler is needed: stage 1 is built with `-m32`, the kernel with the
 host's `-m64`.
 
 ```sh
 make            # build build/spiral.elf
 make run        # boot it, serial console on stdio (Ctrl-A X to quit)
+make iso        # hybrid BIOS/UEFI ISO through scripts/mkiso.sh
+make test-iso   # boot that ISO under BIOS and UEFI/OVMF
 make gui        # boot it with a graphical window (VNC, SDL, GTK, Cocoa...)
 make disk       # create spiral-disk.img (32 MiB, once; survives make clean)
 make run-disk   # serial machine with the persistent disk
 make gui-disk   # graphical desktop with the persistent disk
 make run-disk APPS_TAR=/host/apps.tar   # plus a host app inbox
 make test       # build with the in-kernel self-test and run headlessly
+make test-nic   # the same self-test with an e1000, covering the IPv6 link-local
+make test-wifi  # 802.11 frames over the QEMU ivshmem PCI test radio
 make test-storage # boot twice on a fresh disk: deep path + deletion survival
 make test-restore # a validating but failing snapshot must not damage the tree
-make test-net     # DHCP, ping, HTTP in/out and the socket ABI in one boot
+make test-net     # DHCP, IPv4/IPv6 ping, HTTP in/out and sockets in one boot
+make test-net-rtl # the same network suite on the RTL8139 backend
+make test-fwcfg   # publish a tar through fw_cfg and read it in the guest
 make clean
 ```
 
-Pushing a `v*` tag (or running the `Release ISO` workflow by hand) builds the
-bootable ISO, boots it from CD-ROM in QEMU, and attaches it to a GitHub
-release. A push to `main` builds the version in `kernel/include/kernel.h` and
+Pushing a `v*` tag (or running the `Release ISO` workflow by hand) runs the
+base/802.11 self-tests plus the network/IPv6 test, builds the bootable ISO,
+boots it from CD-ROM in QEMU, and attaches it to a GitHub release. A push to `main` builds the version in `kernel/include/kernel.h` and
 publishes it as `spiral v<version> iso`, creating its tag if needed; bump
 `SPIRAL_VERSION` before pushing so an existing release is never overwritten.
 The pre-versioned rolling release is kept as `spiral v0.1.0 iso`. To boot a
@@ -230,7 +256,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 56/56
+SELFTEST: PASS 57/57
 selftest: PASS
 ```
 
@@ -238,16 +264,16 @@ selftest: PASS
 as an embedded blob, so it is not a Linux `bzImage`: whatever loads it must be
 a Multiboot loader that enters the 32-bit stage 1, which then switches to long
 mode. QEMU's `-kernel` is one of those loaders, and `make run`/`make gui` use
-it through `scripts/qemu.sh`; GRUB is the other, so `grub-mkrescue` (which
-needs `xorriso` and `grub-pc-bin`) packs the same ELF into the bootable ISO
-that the `Release ISO` workflow builds and boot-tests from CD-ROM.
+it through `scripts/qemu.sh`; GRUB is the other, so `scripts/mkiso.sh` packs
+the same ELF into a bootable ISO with BIOS and UEFI El Torito entries, and
+`make test-iso` / the `Release ISO` workflow boot-test both from CD-ROM.
 
 ## Quick run
 
 Fork this project and open it in a github codespace. Then run the command below and a notification will come up saying “your service is running on port …” click on that and then it will open a web preview from which you select vnc.html and then click connect. It will then show your temporary spiral os test
 
 ```
-sudo apt update && sudo apt install -y gcc-multilib grub-pc-bin xorriso mtools qemu-system-x86 novnc websockify && make && mkdir -p iso/boot/grub && cp build/spiral.elf iso/boot/ && printf 'set timeout=0\nmenuentry "Spiral OS" {\n multiboot /boot/spiral.elf\n boot\n}\n' > iso/boot/grub/grub.cfg && grub-mkrescue -o spiral.iso iso && qemu-system-x86_64 -cdrom spiral.iso -m 256M -vnc :1 -daemonize && websockify --web=/usr/share/novnc/ 0.0.0.0:6085 127.0.0.1:5901
+sudo apt update && sudo apt install -y gcc-multilib grub-pc-bin grub-efi-amd64-bin xorriso mtools qemu-system-x86 novnc websockify && make && make iso && qemu-system-x86_64 -cdrom build/spiral.iso -m 256M -vnc :1 -daemonize && websockify --web=/usr/share/novnc/ 0.0.0.0:6085 127.0.0.1:5901
 ```
 
 ## The shell: conch
@@ -293,7 +319,8 @@ See [docs/SHELL.md](docs/SHELL.md) for the full reference.
 ### Bringing an app in from the host
 
 QEMU's `fw_cfg` device carries a host tar into the guest without a host
-filesystem driver:
+filesystem driver. This optional path is compiled only into an `APPS_TAR`
+build (which uses `build-fwcfg/`); a normal image contains no fw_cfg code:
 
 ```sh
 tar -C /path/to/apps -cf /tmp/apps.tar hello.exe tool.elf
@@ -331,8 +358,8 @@ and **inspects**. In short:
   TPK/WGT packages are inspected, not executed.
 * **Packages** — `.deb` and `.rpm` are identified and described but not
   installed. `app install` handles Spiral's own package directory: it copies a
-  runnable binary into `/apps/<slug>`, records its format and runner, and
-  persists it; there is no dependency resolution. A host tar published with
+  runnable binary into `/apps/<slug>`, records its format and runner, and persists it; there is no dependency resolution. In an `APPS_TAR` build
+  only, a host tar published with
   `-fw_cfg name=opt/spiral/apps,file=apps.tar` is unpacked into
   `/home/user/import` at boot, and executable top-level files are installed
   automatically; `app import` re-scans the inbox.
@@ -356,7 +383,7 @@ kernel/          the kernel and shell
   syscall.c win32.c          syscall dispatch and Win32 shim
   fs.c           ramfs, initrd unpacking, streams and pipes
   ata.c          polled ATA PIO driver (primary master, LBA28/48)
-  fwcfg.c        QEMU fw_cfg host inbox -> /home/user/import
+  fwcfg.c        optional QEMU fw_cfg inbox (APPS_TAR builds only)
   store.c        two-slot CRC32 snapshot store over ATA
   apps.c         /apps registry, install/remove/run, package manifests
   shell.c        conch
@@ -378,7 +405,7 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 1. **One kernel, many ABIs.** Compatibility is a property of the process
    personality, not of a second kernel or a user-space emulator.
-2. **Small and legible.** The whole image is 440,300 bytes and boots in
+2. **Small and legible.** The whole image is 547,432 bytes and boots in
    milliseconds; every subsystem fits in a file you can read in one sitting.
    Fixed allocators cap the runtime at 4 MiB of heap, 8 MiB of frames and a
    ~3 MiB framebuffer.
@@ -400,7 +427,7 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 The honest gaps, in rough priority order: a journaling filesystem with
 partitions and multiple disks, ELF dynamic linking, a PE DLL loader, ARM64
-execution for iOS/Android native code, SMP scheduling and threads,
-HTTPS/TLS, IPv6, a graphics stack (GPU acceleration and mode setting beyond
-Bochs VBE), and a capability-based security model. None of these are claimed
+execution for iOS/Android native code, SMP scheduling, a real Wi-Fi radio
+driver, HTTPS/TLS, IPv6 TCP/upstream routing, a graphics stack (GPU acceleration and
+mode setting beyond Bochs VBE), and a capability-based security model. None of these are claimed
 today.

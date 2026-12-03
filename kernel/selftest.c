@@ -11,6 +11,7 @@
 #include "kthread.h"
 #include "net6.h"
 #include "wifi.h"
+#include "baseline.h"
 
 static int pass_count, fail_count;
 
@@ -87,6 +88,27 @@ int selftest_run(bool verbose) {
 
     test_heap();
     test_frames();
+    {
+        /* The baseline is the contract the image promises a machine; the
+         * self-test verifies both the target table and this machine. */
+        char bout[4096];
+        pipe_t *bp = pipe_new(sizeof bout);
+        stream_t *bs = bp ? stream_for_pipe(bp) : NULL;
+        int bfails = 0;
+        if (bs) {
+            bfails = baseline_selftest(bs);
+            size_t bn = pipe_len(bp);
+            if (bn >= sizeof bout) bn = sizeof bout - 1;
+            pipe_read(bp, bout, bn);
+            bout[bn] = 0;
+            kfree(bs);
+        } else {
+            bfails = 1;
+            bout[0] = 0;
+        }
+        check(bfails == 0, "hardware baseline", bout[0] ? bout : "required targets met");
+        if (bp) pipe_free(bp);
+    }
 #ifdef SPIRAL_SELFTEST
     check(user_space_selftest(), "virtual memory: per-process spaces",
           "new CR3, user PTE, no inherited mappings, kernel CR3 restored");
@@ -212,8 +234,13 @@ int selftest_run(bool verbose) {
     check(st == -ECHILD, "wait4 WNOHANG", "no child returns -ECHILD");
 
     check(kthread_selftest(), "kernel threads", "two stacks yield, run and join");
-    check(net6_selftest(), "IPv6 stack", "loopback ICMPv6 and UDP6");
-    check(wifi_selftest(), "WiFi control plane", "scan, associate and disconnect");
+    check(net6_selftest(), "IPv6 stack",
+          "loopback, RS/RA/SLAAC, external ND/echo and UDP6");
+    bool wifi_ok = wifi_selftest();
+    const wifi_info_t *w = wifi_info();
+    check(wifi_ok, "802.11 radio and frames",
+          w->pci ? "scan/associate, data echo, PCI ivshmem radio"
+                 : "scan/associate, data echo, software fallback");
 
     st = capture("run /bin/hello", out, sizeof out);
     check(st == 0 && has(out, "Linux ELF64"), "process recovery",

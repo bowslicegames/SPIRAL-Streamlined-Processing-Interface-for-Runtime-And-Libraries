@@ -5,6 +5,8 @@
 
 #define ETH_IP6 0x86DD
 #define IP6_HDR  40
+#define ICMP6_RS 133
+#define ICMP6_RA 134
 #define ICMP6_NS 135
 #define ICMP6_NA 136
 #define ICMP6_ECHO_REQ 128
@@ -49,6 +51,15 @@ static int input_depth;
 static bool in_nd;
 static uint16_t ping_id, ping_seq;
 static bool ping_got;
+static bool test_wire;
+
+/* The self-test injects a synthetic L2 neighbour through this callback.  It
+ * is not a hardware path: it lets ND, echo and UDP6 run against a peer when
+ * the machine has no second host. */
+typedef bool (*net6_tx_fn)(const uint8_t *frame, size_t len, void *ctx);
+static net6_tx_fn test_tx;
+static void *test_tx_ctx;
+static bool net6_router_solicit(void);
 
 static inline uint16_t be16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
 
@@ -103,6 +114,43 @@ static bool is_linklocal(const net6_addr_t *a) {
     return a->b[0] == 0xFE && (a->b[1] & 0xC0) == 0x80;
 }
 
+/* One source rule for ping, UDP6 and the raw emitter: a loopback destination
+ * always gets the loopback source, so a NIC cannot turn ::1 traffic into a
+ * link-local packet.  Other destinations use the link-local source when the
+ * link is up, and the loopback source only as the offline fallback. */
+static bool is_global_unicast(const net6_addr_t *a) {
+    return !net6_is_loopback(a) && !is_multicast(a) && !is_linklocal(a) &&
+           !addr_zero(a);
+}
+
+static bool owns_addr(const net6_addr_t *a) {
+    return addr_equal(a, &info.linklocal) || net6_is_loopback(a) ||
+           (info.global_ready && addr_equal(a, &info.global));
+}
+
+static bool on_global_prefix(const net6_addr_t *a) {
+    if (!info.global_ready || info.global_prefix > 128) return false;
+    size_t bytes = info.global_prefix / 8;
+    for (size_t i = 0; i < bytes; i++)
+        if (a->b[i] != info.global.b[i]) return false;
+    if (info.global_prefix % 8) {
+        uint8_t mask = (uint8_t)(0xFFu << (8 - info.global_prefix % 8));
+        if ((a->b[bytes] & mask) != (info.global.b[bytes] & mask)) return false;
+    }
+    return true;
+}
+
+/* One source rule for ping, UDP6 and the raw emitter: a loopback destination
+ * always gets the loopback source; a global destination gets the global
+ * address; link-local and multicast destinations use the link-local source.
+ * The test radio counts as a link even without a hardware NIC. */
+static const uint8_t *source_for(const net6_addr_t *dst) {
+    if (net6_is_loopback(dst)) return info.loopback.b;
+    if (is_global_unicast(dst) && info.global_ready) return info.global.b;
+    if (info.link_ready || test_wire || !info.global_ready) return info.linklocal.b;
+    return info.global.b;
+}
+
 static void set_linklocal(void) {
     memset(&info.linklocal, 0, sizeof info.linklocal);
     info.linklocal.b[0] = 0xFE;
@@ -126,7 +174,11 @@ void net6_init(void) {
     info.ready = true;
     info.loopback.b[15] = 1;
     info.link_ready = net_ready();
-    if (info.link_ready) set_linklocal();
+    set_linklocal();
+    test_wire = false;
+    test_tx = NULL;
+    test_tx_ctx = NULL;
+    if (info.link_ready) net6_router_solicit();
 }
 
 bool net6_parse(const char *s, net6_addr_t *out) {
@@ -270,7 +322,7 @@ int net6_bind(int id, uint16_t port) {
     return 0;
 }
 
-static bool emit_from(const net6_addr_t *src, const net6_addr_t *dst, uint8_t next,
+static bool emit_from(const uint8_t *src, const net6_addr_t *dst, uint8_t next,
                       uint8_t hop, const void *payload, size_t len,
                       const uint8_t *mac);
 static bool emit(const net6_addr_t *dst, uint8_t next, uint8_t hop,
@@ -278,7 +330,7 @@ static bool emit(const net6_addr_t *dst, uint8_t next, uint8_t hop,
 
 static bool resolve(const net6_addr_t *dst, uint8_t mac[6], uint32_t timeout_ms);
 
-static bool emit_from(const net6_addr_t *src, const net6_addr_t *dst, uint8_t next,
+static bool emit_from(const uint8_t *src, const net6_addr_t *dst, uint8_t next,
                       uint8_t hop, const void *payload, size_t len,
                       const uint8_t *mac) {
     if (!dst || !payload || len + IP6_HDR > NET_FRAME_MAX) return false;
@@ -291,19 +343,18 @@ static bool emit_from(const net6_addr_t *src, const net6_addr_t *dst, uint8_t ne
     h->next = next;
     h->hop = hop;
     const net_info_t *ni = net_info();
-    if (src) memcpy(h->src, src->b, 16);
-    else if (info.link_ready) memcpy(h->src, info.linklocal.b, 16);
-    else if (net6_is_loopback(dst)) memcpy(h->src, info.loopback.b, 16);
+    if (src) memcpy(h->src, src, 16);
+    else memcpy(h->src, source_for(dst), 16);
     memcpy(h->dst, dst->b, 16);
     memcpy(pkt + IP6_HDR, payload, len);
 
-    if (net6_is_loopback(dst) || addr_equal(dst, &info.linklocal)) {
+    if (net6_is_loopback(dst) || owns_addr(dst)) {
         info.tx_packets++;
         info.tx_bytes += total;
         net6_input(ni->mac, pkt, total);
         return true;
     }
-    if (!info.link_ready || !mac) return false;
+    if ((!info.link_ready && !test_wire) || !mac) return false;
 
     /* The IPv6 header starts after the 14-byte Ethernet header; shift it. */
     uint8_t frame[NET_FRAME_MAX];
@@ -314,6 +365,7 @@ static bool emit_from(const net6_addr_t *src, const net6_addr_t *dst, uint8_t ne
     memcpy(frame + sizeof *fh, pkt, total);
     info.tx_packets++;
     info.tx_bytes += total;
+    if (test_tx) return test_tx(frame, sizeof *fh + total, test_tx_ctx);
     return net_link_send(frame, sizeof *fh + total);
 }
 
@@ -322,14 +374,55 @@ static bool emit(const net6_addr_t *dst, uint8_t next, uint8_t hop,
     return emit_from(NULL, dst, next, hop, payload, len, mac);
 }
 
+/* RFC 4861 router solicitation: sent once when the link comes up, from the
+ * link-local address to ff02::2.  The self-test peer answers it with an RA. */
+static bool net6_router_solicit(void) {
+    if (!info.link_ready && !test_wire) return false;
+    if (info.global_ready || info.router_ready) return false;
+    if (info.rs_tries >= 3) return false;
+    net6_addr_t all_routers;
+    if (!net6_parse("ff02::2", &all_routers)) return false;
+    uint8_t mac[6];
+    if (!emac(&all_routers, mac)) return false;
+    uint8_t rs[16];
+    memset(rs, 0, sizeof rs);
+    rs[0] = ICMP6_RS;
+    rs[8] = 1; rs[9] = 1;                /* source link-layer address */
+    memcpy(rs + 10, net_info()->mac, 6);
+    uint16_t c = l4_checksum(info.linklocal.b, all_routers.b, 58, rs, sizeof rs);
+    rs[2] = (uint8_t)(c >> 8);
+    rs[3] = (uint8_t)c;
+    info.rs_tries++;
+    info.rs_next_ms = arch_ticks_ms() + 1000;
+    if (!emit_from(info.linklocal.b, &all_routers, 58, 255, rs, sizeof rs, mac))
+        return false;
+    info.rs_sent++;
+    return true;
+}
+
+void net6_poll(void) {
+    if (!info.ready || !info.link_ready) return;
+    if (info.global_ready || info.router_ready || info.rs_tries >= 3) return;
+    uint64_t now = arch_ticks_ms();
+    if (info.rs_sent && now < info.rs_next_ms) return;
+    net6_router_solicit();
+}
+
 static bool resolve(const net6_addr_t *dst, uint8_t mac[6], uint32_t timeout_ms) {
-    if (net6_is_loopback(dst) || addr_equal(dst, &info.linklocal)) {
+    if (owns_addr(dst)) {
         const net_info_t *ni = net_info();
         memcpy(mac, ni->mac, 6);
         return true;
     }
     if (is_multicast(dst)) return emac(dst, mac);
-    if (!info.link_ready) return false;
+    if (is_global_unicast(dst)) {
+        if (!info.global_ready) return false;
+        if (!on_global_prefix(dst)) {
+            if (!info.router_ready) return false;
+            return resolve(&info.router, mac, timeout_ms);
+        }
+    }
+    if (!info.link_ready && !test_wire) return false;
     for (int i = 0; i < 8; i++) {
         if (nd[i].valid && addr_equal(&nd[i].addr, dst)) {
             memcpy(mac, nd[i].mac, 6);
@@ -349,8 +442,6 @@ static bool resolve(const net6_addr_t *dst, uint8_t mac[6], uint32_t timeout_ms)
         memcpy(ns + 8, dst->b, 16);
         ns[24] = 2; ns[25] = 1;             /* target link-layer address */
         memcpy(ns + 26, net_info()->mac, 6);
-        uint16_t c = l4_checksum(info.linklocal.b, dst->b, 58, ns, sizeof ns);
-        ns[2] = (uint8_t)(c >> 8); ns[3] = (uint8_t)c;
         net6_addr_t sn;
         memset(&sn, 0, sizeof sn);
         sn.b[0] = 0xFF; sn.b[1] = 0x02;
@@ -359,10 +450,14 @@ static bool resolve(const net6_addr_t *dst, uint8_t mac[6], uint32_t timeout_ms)
         sn.b[13] = dst->b[13];
         sn.b[14] = dst->b[14];
         sn.b[15] = dst->b[15];              /* ff02::1:ffXX:XXXX */
+        const uint8_t *src = is_global_unicast(dst) && info.global_ready
+                                 ? info.global.b : info.linklocal.b;
+        uint16_t c = l4_checksum(src, sn.b, 58, ns, sizeof ns);
+        ns[2] = (uint8_t)(c >> 8); ns[3] = (uint8_t)c;
         uint8_t mm[6];
         emac(&sn, mm);
         info.ns_sent++;
-        emit(&sn, 58, 255, ns, sizeof ns, mm);
+        emit_from(src, &sn, 58, 255, ns, sizeof ns, mm);
         uint64_t end = arch_ticks_ms() + (timeout_ms ? timeout_ms / 3 : 300);
         while (arch_ticks_ms() < end) {
             net_poll();
@@ -393,7 +488,7 @@ static bool send_udp6(sock6_t *s, const void *buf, size_t len,
     p[4] = (uint8_t)((len + 8) >> 8); p[5] = (uint8_t)(len + 8);
     p[6] = p[7] = 0;
     memcpy(seg + 8, buf, len);
-    const uint8_t *src = info.link_ready ? info.linklocal.b : info.loopback.b;
+    const uint8_t *src = source_for(dst);
     uint16_t c = l4_checksum(src, dst->b, 17, seg, len + 8);
     p[6] = (uint8_t)(c >> 8); p[7] = (uint8_t)c;
     uint8_t mac[6];
@@ -465,6 +560,43 @@ static void cache_nd(const net6_addr_t *addr, const uint8_t mac[6]) {
     memcpy(nd[slot].mac, mac, 6);
 }
 
+static void ra_input(const ip6_hdr_t *ip, const uint8_t *pkt, size_t len,
+                     const uint8_t src_mac[6]) {
+    if (len < 16) return;
+    net6_addr_t router;
+    memcpy(router.b, ip->src, 16);
+    if (!is_linklocal(&router)) return;
+    uint16_t lifetime = be16((uint16_t)(pkt[6] | ((uint16_t)pkt[7] << 8)));
+    if (lifetime) {
+        info.router = router;
+        memcpy(info.router_mac, src_mac, 6);
+        info.router_ready = true;
+    } else if (info.router_ready && addr_equal(&router, &info.router)) {
+        info.router_ready = false;
+    }
+
+    size_t off = 16;
+    while (off + 2 <= len) {
+        uint8_t type = pkt[off];
+        size_t olen = pkt[off + 1];
+        if (!olen) break;
+        size_t bytes = olen * 8;
+        if (off + bytes > len) break;
+        if (type == 3 && bytes >= 32) {
+            uint8_t plen = pkt[off + 2];
+            uint8_t pflags = pkt[off + 3];
+            if ((pflags & 0x40) && plen == 64) {
+                memcpy(info.global.b, pkt + off + 16, 8);
+                memcpy(info.global.b + 8, info.linklocal.b + 8, 8);
+                info.global_prefix = 64;
+                info.global_ready = true;
+            }
+        }
+        off += bytes;
+    }
+    info.ra_received++;
+}
+
 static void icmp6_input(const uint8_t src_mac[6], const ip6_hdr_t *ip,
                         const uint8_t *pkt, size_t len) {
     if (len < 4) return;
@@ -474,10 +606,17 @@ static void icmp6_input(const uint8_t src_mac[6], const ip6_hdr_t *ip,
     memcpy(dst.b, ip->dst, 16);
     if (l4_checksum(ip->src, ip->dst, 58, pkt, len) != 0) return;
 
+    if (type == ICMP6_RA || type == ICMP6_NS || type == ICMP6_NA) {
+        if (ip->hop != 255) return;      /* RFC 4861 requires Hop Limit 255 */
+    }
+    if (type == ICMP6_RA && len >= 16) {
+        ra_input(ip, pkt, len, src_mac);
+        return;
+    }
     if (type == ICMP6_NS && len >= 24 && input_depth < 3) {
         net6_addr_t target;
         memcpy(target.b, pkt + 8, 16);
-        if (!addr_equal(&target, &info.linklocal)) return;
+        if (!owns_addr(&target)) return;
         uint8_t na[32];
         memset(na, 0, sizeof na);
         na[0] = ICMP6_NA;
@@ -496,7 +635,7 @@ static void icmp6_input(const uint8_t src_mac[6], const ip6_hdr_t *ip,
         uint8_t mac[6];
         memcpy(mac, src_mac, 6);
         info.na_sent++;
-        emit(&to, 58, 255, na, sizeof na, mac);
+        emit_from(target.b, &to, 58, 255, na, sizeof na, mac);
         return;
     }
     if (type == ICMP6_NA && len >= 24) {
@@ -520,7 +659,7 @@ static void icmp6_input(const uint8_t src_mac[6], const ip6_hdr_t *ip,
         memcpy(to.b, ip->src, 16);
         uint8_t mac[6];
         if (!resolve(&to, mac, 0)) return;
-        emit_from(net6_is_loopback(&dst) ? &dst : NULL, &to, 58, 64, reply, len, mac);
+        emit_from(owns_addr(&dst) ? dst.b : NULL, &to, 58, 64, reply, len, mac);
         return;
     }
     if (type == ICMP6_ECHO_REP && len >= 8) {
@@ -539,8 +678,7 @@ void net6_input(const uint8_t src_mac[6], const uint8_t *pkt, size_t len) {
     net6_addr_t src, dst;
     memcpy(src.b, ip->src, 16);
     memcpy(dst.b, ip->dst, 16);
-    if (!addr_equal(&dst, &info.linklocal) && !net6_is_loopback(&dst) &&
-        !is_multicast(&dst)) return;
+    if (!owns_addr(&dst) && !is_multicast(&dst)) return;
     info.rx_packets++;
     info.rx_bytes += plen;
     if (input_depth >= 3) return;
@@ -568,7 +706,7 @@ int net6_ping(const char *address, int count, stream_t *out) {
         pkt[4] = (uint8_t)(ping_id >> 8); pkt[5] = (uint8_t)ping_id;
         pkt[6] = (uint8_t)(i >> 8); pkt[7] = (uint8_t)i;
         for (size_t k = 8; k < sizeof pkt; k++) pkt[k] = (uint8_t)('a' + k % 23);
-        const uint8_t *src = info.link_ready ? info.linklocal.b : info.loopback.b;
+        const uint8_t *src = source_for(&dst);
         uint16_t c = l4_checksum(src, dst.b, 58, pkt, sizeof pkt);
         pkt[2] = (uint8_t)(c >> 8); pkt[3] = (uint8_t)c;
         ping_seq = (uint16_t)i;
@@ -595,15 +733,390 @@ int net6_ping(const char *address, int count, stream_t *out) {
 }
 
 void net6_status(stream_t *out) {
-    char ll[64];
-    if (info.link_ready) net6_format(ll, sizeof ll, &info.linklocal);
-    else strcpy(ll, "none");
+    char ll[64], global[64], router[64];
+    net6_format(ll, sizeof ll, &info.linklocal);
+    if (info.global_ready)
+        net6_format(global, sizeof global, &info.global);
+    else
+        strcpy(global, "none");
+    if (info.router_ready)
+        net6_format(router, sizeof router, &info.router);
+    else
+        strcpy(router, "none");
     stream_printf(out, "ipv6: link-local %s%s\n", ll,
-                  info.link_ready ? "" : " (no e1000)");
-    stream_printf(out, "  loopback ::1, udp6 %d sockets, rx %lu tx %lu, nd %lu hits / %lu misses\n",
-                  NET6_MAX_SOCKETS,
-                  (unsigned long)info.rx_packets, (unsigned long)info.tx_packets,
+                  info.link_ready ? "" : " (no hardware link)");
+    stream_printf(out, "  global %s", global);
+    if (info.global_ready) stream_printf(out, "/%u", info.global_prefix);
+    if (info.router_ready) stream_printf(out, ", router %s\n", router);
+    else stream_printf(out, ", router none\n");
+    int used = 0;
+    for (int i = 0; i < NET6_MAX_SOCKETS; i++)
+        if (socks[i].used && socks[i].lport) used++;
+    stream_printf(out, "  loopback ::1, rs %lu ra %lu, udp6 %d bound, "
+                  "rx %lu tx %lu, nd %lu hits / %lu misses\n",
+                  (unsigned long)info.rs_sent, (unsigned long)info.ra_received,
+                  used, (unsigned long)info.rx_packets,
+                  (unsigned long)info.tx_packets,
                   (unsigned long)info.nd_hits, (unsigned long)info.nd_misses);
+}
+
+typedef struct {
+    net6_addr_t linklocal, global, router;
+    uint8_t mac[6], router_mac[6];
+    int rs_seen, na_sent, echo_sent, udp_sent;
+} net6_peer_t;
+
+static net6_peer_t peer;
+
+static void linklocal_from_mac(const uint8_t mac[6], net6_addr_t *out) {
+    memset(out, 0, sizeof *out);
+    out->b[0] = 0xFE;
+    out->b[1] = 0x80;
+    out->b[8] = mac[0] ^ 0x02;
+    out->b[9] = mac[1];
+    out->b[10] = mac[2];
+    out->b[11] = 0xFF;
+    out->b[12] = 0xFE;
+    out->b[13] = mac[3];
+    out->b[14] = mac[4];
+    out->b[15] = mac[5];
+}
+
+static size_t test_ip6(uint8_t *pkt, size_t cap, const net6_addr_t *src,
+                       const net6_addr_t *dst, uint8_t next,
+                       const void *payload, size_t len) {
+    if (!pkt || !src || !dst || cap < IP6_HDR + len || len > 0xFFFF) return 0;
+    ip6_hdr_t *h = (ip6_hdr_t *)pkt;
+    memset(h, 0, sizeof *h);
+    h->vtc = 0x60;
+    h->plen = be16((uint16_t)len);
+    h->next = next;
+    h->hop = 64;
+    memcpy(h->src, src->b, 16);
+    memcpy(h->dst, dst->b, 16);
+    if (len) memcpy(pkt + IP6_HDR, payload, len);
+    return IP6_HDR + len;
+}
+
+static bool test_deliver(const uint8_t *ip6, size_t len, const uint8_t mac[6]) {
+    if (!ip6 || !mac) return false;
+    net6_input(mac, ip6, len);
+    return true;
+}
+
+static bool test_src_ok(const net6_addr_t *src) {
+    return addr_equal(src, &info.linklocal) ||
+           (info.global_ready && addr_equal(src, &info.global));
+}
+
+static bool test_in6(const eth6_hdr_t *eth, const ip6_hdr_t *ip,
+                     size_t plen, const uint8_t *payload) {
+    if ((ip->vtc >> 4) != 6 || plen < 8 || plen > NET6_PAYLOAD) return false;
+    if (memcmp(eth->src, net_info()->mac, 6)) return false;
+    if (l4_checksum(ip->src, ip->dst, ip->next, payload, plen) != 0) return false;
+    return true;
+}
+
+static bool test_ra_packet(net6_peer_t *p) {
+    uint8_t icmp[48];
+    memset(icmp, 0, sizeof icmp);
+    icmp[0] = ICMP6_RA;
+    icmp[4] = 64;                         /* current hop limit */
+    icmp[6] = 0x07;                       /* router lifetime 1800 s */
+    icmp[7] = 0x08;
+    icmp[16] = 3;                         /* prefix information */
+    icmp[17] = 4;                         /* 32 bytes */
+    icmp[18] = 64;                        /* prefix length */
+    icmp[19] = 0xC0;                      /* on-link + autonomous */
+    icmp[20] = 0xFF; icmp[21] = 0xFF;      /* valid lifetime */
+    icmp[22] = 0xFF; icmp[23] = 0xFF;
+    icmp[24] = 0xFF; icmp[25] = 0xFF;      /* preferred lifetime */
+    icmp[26] = 0xFF; icmp[27] = 0xFF;
+    static const uint8_t prefix[8] = { 0x20, 0x01, 0x0D, 0xB8, 0x00, 0x01, 0x00, 0x00 };
+    memcpy(icmp + 32, prefix, sizeof prefix);
+    net6_addr_t all_nodes;
+    if (!net6_parse("ff02::1", &all_nodes)) return false;
+    uint16_t c = l4_checksum(p->router.b, all_nodes.b, 58, icmp, sizeof icmp);
+    icmp[2] = (uint8_t)(c >> 8);
+    icmp[3] = (uint8_t)c;
+    uint8_t pkt[NET_FRAME_MAX];
+    size_t n = test_ip6(pkt, sizeof pkt, &p->router, &all_nodes, 58,
+                        icmp, sizeof icmp);
+    if (!n) return false;
+    ((ip6_hdr_t *)pkt)->hop = 255;
+    test_deliver(pkt, n, p->router_mac);
+    return true;
+}
+
+static bool test_peer_tx(const uint8_t *frame, size_t len, void *ctx);
+
+/* Negative ND tests: a bad Hop Limit or a non-link-local RA source must not
+ * replace the already-installed SLAAC state. */
+static bool test_bad_ra(uint8_t hop, bool linklocal_src) {
+    net6_addr_t old_global, old_router;
+    uint8_t old_prefix = info.global_prefix;
+    bool old_global_ready = info.global_ready;
+    bool old_router_ready = info.router_ready;
+    memcpy(old_global.b, info.global.b, 16);
+    memcpy(old_router.b, info.router.b, 16);
+
+    uint8_t icmp[48];
+    memset(icmp, 0, sizeof icmp);
+    icmp[0] = ICMP6_RA;
+    icmp[4] = 64;
+    icmp[6] = 0x07; icmp[7] = 0x08;
+    icmp[16] = 3; icmp[17] = 4;
+    icmp[18] = 64; icmp[19] = 0xC0;
+    icmp[20] = 0xFF; icmp[21] = 0xFF;
+    icmp[22] = 0xFF; icmp[23] = 0xFF;
+    icmp[24] = 0xFF; icmp[25] = 0xFF;
+    icmp[26] = 0xFF; icmp[27] = 0xFF;
+    static const uint8_t prefix[8] = { 0x20, 0x01, 0x0D, 0xB8, 0x00, 0x09, 0x00, 0x00 };
+    memcpy(icmp + 32, prefix, sizeof prefix);
+    net6_addr_t src, all_nodes;
+    src = linklocal_src ? peer.router : info.global;
+    if (!net6_parse("ff02::1", &all_nodes)) return false;
+    uint16_t c = l4_checksum(src.b, all_nodes.b, 58, icmp, sizeof icmp);
+    icmp[2] = (uint8_t)(c >> 8); icmp[3] = (uint8_t)c;
+    uint8_t pkt[NET_FRAME_MAX];
+    size_t n = test_ip6(pkt, sizeof pkt, &src, &all_nodes, 58,
+                        icmp, sizeof icmp);
+    if (!n) return false;
+    ((ip6_hdr_t *)pkt)->hop = hop;
+    test_deliver(pkt, n, peer.router_mac);
+    return old_global_ready == info.global_ready &&
+           old_router_ready == info.router_ready &&
+           old_prefix == info.global_prefix &&
+           addr_equal(&old_global, &info.global) &&
+           addr_equal(&old_router, &info.router);
+}
+
+static bool test_bad_ns_hop(void) {
+    net6_addr_t target, sn;
+    target = peer.linklocal;
+    memset(&sn, 0, sizeof sn);
+    sn.b[0] = 0xFF; sn.b[1] = 0x02;
+    sn.b[11] = 0x01; sn.b[12] = 0xFF;
+    sn.b[13] = target.b[13];
+    sn.b[14] = target.b[14];
+    sn.b[15] = target.b[15];
+    uint8_t ns[32];
+    memset(ns, 0, sizeof ns);
+    ns[0] = ICMP6_NS;
+    ns[4] = 0x60;
+    memcpy(ns + 8, target.b, 16);
+    ns[24] = 2; ns[25] = 1;
+    memcpy(ns + 26, net_info()->mac, 6);
+    uint16_t c = l4_checksum(info.linklocal.b, sn.b, 58, ns, sizeof ns);
+    ns[2] = (uint8_t)(c >> 8); ns[3] = (uint8_t)c;
+    uint8_t pkt[NET_FRAME_MAX];
+    size_t n = test_ip6(pkt, sizeof pkt, &info.linklocal, &sn, 58, ns, sizeof ns);
+    if (!n) return false;
+    uint8_t frame[NET_FRAME_MAX];
+    eth6_hdr_t *eh = (eth6_hdr_t *)frame;
+    if (!emac(&sn, eh->dst)) return false;
+    memcpy(eh->src, net_info()->mac, 6);
+    eh->type = be16(ETH_IP6);
+    memcpy(frame + sizeof *eh, pkt, n);
+    return !test_peer_tx(frame, sizeof *eh + n, &peer);
+}
+
+static bool test_bad_echo_mac(void) {
+    uint8_t echo[8];
+    memset(echo, 0, sizeof echo);
+    echo[0] = ICMP6_ECHO_REQ;
+    uint16_t c = l4_checksum(info.linklocal.b, peer.linklocal.b, 58, echo, sizeof echo);
+    echo[2] = (uint8_t)(c >> 8); echo[3] = (uint8_t)c;
+    uint8_t pkt[NET_FRAME_MAX];
+    size_t n = test_ip6(pkt, sizeof pkt, &info.linklocal, &peer.linklocal,
+                        58, echo, sizeof echo);
+    if (!n) return false;
+    uint8_t frame[NET_FRAME_MAX];
+    eth6_hdr_t *eh = (eth6_hdr_t *)frame;
+    memcpy(eh->dst, peer.router_mac, 6);   /* wrong: on-link peer needs peer.mac */
+    memcpy(eh->src, net_info()->mac, 6);
+    eh->type = be16(ETH_IP6);
+    memcpy(frame + sizeof *eh, pkt, n);
+    return !test_peer_tx(frame, sizeof *eh + n, &peer);
+}
+
+static bool test_peer_tx(const uint8_t *frame, size_t len, void *ctx) {
+    net6_peer_t *p = ctx;
+    if (!p || len < sizeof(eth6_hdr_t) + IP6_HDR) return false;
+    const eth6_hdr_t *eth = (const eth6_hdr_t *)frame;
+    if (be16(eth->type) != ETH_IP6) return true;
+    const ip6_hdr_t *ip = (const ip6_hdr_t *)(frame + sizeof *eth);
+    size_t plen = be16(ip->plen);
+    if (plen > len - sizeof *eth - IP6_HDR) return false;
+    const uint8_t *payload = frame + sizeof *eth + IP6_HDR;
+    if (!test_in6(eth, ip, plen, payload)) return false;
+    if (ip->next == 58 &&
+        (payload[0] == ICMP6_RS || payload[0] == ICMP6_NS ||
+         payload[0] == ICMP6_NA) && ip->hop != 255)
+        return false;
+    net6_addr_t src, dst;
+    memcpy(src.b, ip->src, 16);
+    memcpy(dst.b, ip->dst, 16);
+    if (!test_src_ok(&src)) return false;
+    uint8_t out[NET_FRAME_MAX];
+
+    if (ip->next == 58 && payload[0] == ICMP6_RS) {
+        net6_addr_t all_routers;
+        if (!net6_parse("ff02::2", &all_routers)) return false;
+        if (!addr_equal(&dst, &all_routers) ||
+            !addr_equal(&src, &info.linklocal))
+            return false;
+        uint8_t mcast[6];
+        if (!emac(&all_routers, mcast) || memcmp(eth->dst, mcast, 6)) return false;
+        if (!test_ra_packet(p)) return false;
+        p->rs_seen++;
+        return true;
+    }
+    if (ip->next == 58 && payload[0] == ICMP6_NS) {
+        if (!is_multicast(&dst) || dst.b[11] != 0x01 || dst.b[12] != 0xFF)
+            return false;
+        if (plen < 32 || payload[24] != 2 || payload[25] != 1 ||
+            memcmp(payload + 26, net_info()->mac, 6))
+            return false;
+        net6_addr_t target;
+        memcpy(target.b, payload + 8, 16);
+        const uint8_t *mac = NULL;
+        if (addr_equal(&target, &p->linklocal) || addr_equal(&target, &p->global))
+            mac = p->mac;
+        else if (addr_equal(&target, &p->router))
+            mac = p->router_mac;
+        if (!mac) return true;
+        uint8_t dmac[6];
+        if (!emac(&dst, dmac) || memcmp(eth->dst, dmac, 6)) return false;
+        uint8_t na[32];
+        memset(na, 0, sizeof na);
+        na[0] = ICMP6_NA;
+        na[4] = 0x60;
+        memcpy(na + 8, target.b, 16);
+        na[24] = 2;
+        na[25] = 1;
+        memcpy(na + 26, mac, 6);
+        uint16_t c = l4_checksum(target.b, src.b, 58, na, sizeof na);
+        na[2] = (uint8_t)(c >> 8);
+        na[3] = (uint8_t)c;
+        size_t n = test_ip6(out, sizeof out, &target, &src, 58, na, sizeof na);
+        if (!n) return false;
+        ((ip6_hdr_t *)out)->hop = 255;
+        p->na_sent++;
+        return test_deliver(out, n, mac);
+    }
+    if (ip->next == 58 && payload[0] == ICMP6_ECHO_REQ) {
+        net6_addr_t offlink;
+        if (!net6_parse("2001:db8:2::2", &offlink)) return false;
+        bool on_peer = addr_equal(&dst, &p->linklocal) ||
+                       addr_equal(&dst, &p->global);
+        if (!on_peer && !addr_equal(&dst, &offlink)) return false;
+        if (on_peer && memcmp(eth->dst, p->mac, 6)) return false;
+        if (!on_peer && memcmp(eth->dst, p->router_mac, 6)) return false;
+        uint8_t reply[NET6_PAYLOAD + 8];
+        if (plen > sizeof reply) return false;
+        memcpy(reply, payload, plen);
+        reply[0] = ICMP6_ECHO_REP;
+        reply[2] = reply[3] = 0;
+        uint16_t c = l4_checksum(dst.b, src.b, 58, reply, plen);
+        reply[2] = (uint8_t)(c >> 8);
+        reply[3] = (uint8_t)c;
+        size_t n = test_ip6(out, sizeof out, &dst, &src, 58, reply, plen);
+        if (!n) return false;
+        p->echo_sent++;
+        return test_deliver(out, n, p->mac);
+    }
+    if (ip->next == 17) {
+        if (!addr_equal(&dst, &p->linklocal) || memcmp(eth->dst, p->mac, 6))
+            return false;
+        uint8_t reply[NET6_PAYLOAD + 8];
+        if (plen > sizeof reply) return false;
+        memcpy(reply, payload, plen);
+        uint16_t sport = (uint16_t)((reply[0] << 8) | reply[1]);
+        uint16_t dport = (uint16_t)((reply[2] << 8) | reply[3]);
+        reply[0] = (uint8_t)(dport >> 8);
+        reply[1] = (uint8_t)dport;
+        reply[2] = (uint8_t)(sport >> 8);
+        reply[3] = (uint8_t)sport;
+        reply[6] = reply[7] = 0;
+        uint16_t c = l4_checksum(dst.b, src.b, 17, reply, plen);
+        reply[6] = (uint8_t)(c >> 8);
+        reply[7] = (uint8_t)c;
+        size_t n = test_ip6(out, sizeof out, &dst, &src, 17, reply, plen);
+        if (!n) return false;
+        p->udp_sent++;
+        return test_deliver(out, n, p->mac);
+    }
+    return true;
+}
+
+static void test_peer_init(void) {
+    memset(&peer, 0, sizeof peer);
+    const uint8_t mac[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 };
+    const uint8_t router_mac[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 };
+    memcpy(peer.mac, mac, 6);
+    memcpy(peer.router_mac, router_mac, 6);
+    linklocal_from_mac(peer.mac, &peer.linklocal);
+    linklocal_from_mac(peer.router_mac, &peer.router);
+}
+
+static bool test_ra(void) {
+    return test_ra_packet(&peer) && info.global_ready &&
+           info.global_prefix == 64 && info.router_ready;
+}
+
+static bool net6_external_selftest(void) {
+    test_peer_init();
+    test_wire = true;
+    test_tx = test_peer_tx;
+    test_tx_ctx = &peer;
+    bool ok = true;
+
+    if (!net6_router_solicit()) ok = false;
+    if (peer.rs_seen < 1 || info.rs_sent < 1 || !info.global_ready)
+        ok = false;
+
+    char text[64];
+    net6_format(text, sizeof text, &peer.linklocal);
+    if (net6_ping(text, 1, NULL) != 1) ok = false;
+    if (peer.na_sent < 1 || peer.echo_sent < 1) ok = false;
+
+    int fd = net6_socket();
+    if (fd < 0) ok = false;
+    else {
+        if (net6_bind(fd, 7788) < 0) ok = false;
+        if (net6_sendto(fd, "udp6-peer", 9, &peer.linklocal, 7788) != 9)
+            ok = false;
+        char buf[16];
+        net6_addr_t from;
+        uint16_t port = 0;
+        long n = net6_recvfrom(fd, buf, sizeof buf, &from, &port, 300);
+        if (n != 9 || memcmp(buf, "udp6-peer", 9) || port != 7788 ||
+            !addr_equal(&from, &peer.linklocal))
+            ok = false;
+        net6_close(fd);
+    }
+
+    if (!test_ra()) ok = false;
+    memcpy(peer.global.b, info.global.b, 8);
+    memcpy(peer.global.b + 8, peer.linklocal.b + 8, 8);
+    if (!info.global_ready || info.global_prefix != 64 || !info.router_ready)
+        ok = false;
+    net6_format(text, sizeof text, &info.global);
+    if (strncmp(text, "2001:db8:1:", 11)) ok = false;
+
+    net6_format(text, sizeof text, &peer.global);
+    if (net6_ping(text, 1, NULL) != 1) ok = false;
+    if (net6_ping("2001:db8:2::2", 1, NULL) != 1) ok = false;
+    if (!test_bad_ra(64, true)) ok = false;
+    if (!test_bad_ra(255, false)) ok = false;
+    if (!test_bad_ns_hop()) ok = false;
+    if (!test_bad_echo_mac()) ok = false;
+
+    test_wire = false;
+    test_tx = NULL;
+    test_tx_ctx = NULL;
+    return ok;
 }
 
 bool net6_selftest(void) {
@@ -618,6 +1131,13 @@ bool net6_selftest(void) {
     net6_format(text, sizeof text, &b);
     if (strcmp(text, "fe80::1")) ok = false;
     if (net6_ping("::1", 1, NULL) != 1) ok = false;
+    /* The link-local path is now always available: with no NIC it is a local
+     * echo, and the external peer test below drives real ND on it. */
+    {
+        char ll[64];
+        net6_format(ll, sizeof ll, &info.linklocal);
+        if (net6_ping(ll, 1, NULL) != 1) ok = false;
+    }
 
     int fd = net6_socket();
     if (fd < 0) ok = false;
@@ -634,5 +1154,6 @@ bool net6_selftest(void) {
             ok = false;
         net6_close(fd);
     }
+    if (!net6_external_selftest()) ok = false;
     return ok;
 }

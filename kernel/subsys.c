@@ -90,8 +90,12 @@ static bool start_storage(void) {
     store_init();
     apps_init();
     seed_home();
+#ifdef SPIRAL_FWCFG
+    /* Only a build that explicitly asked for the host inbox touches fw_cfg;
+     * a normal image has no reference to the QEMU-specific ports at all. */
     fwcfg_import();
     apps_init();
+#endif
     return true;
 }
 
@@ -105,7 +109,7 @@ static void stop_network(void) {
 static bool start_network(void) {
     http_server_stop();
     net_init();
-    return true;    /* a machine without an e1000 is still a working system */
+    return true;    /* a machine without a supported NIC is still a working system */
 }
 
 static bool start_input(void) {

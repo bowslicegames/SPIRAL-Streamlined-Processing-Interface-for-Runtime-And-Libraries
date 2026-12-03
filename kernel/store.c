@@ -1,6 +1,6 @@
 /* Spiral - crash-safe persistent file store on an ATA disk */
 #include "store.h"
-#include "ata.h"
+#include "block.h"
 
 #define STORE_MAGIC    "SPIRALFS"
 #define STORE_VERSION  1u
@@ -28,6 +28,7 @@ typedef struct {
 typedef char hdr_size_check[(sizeof(hdr_t) == HDR_SIZE) ? 1 : -1];
 
 static store_info_t st;
+static int store_dev = -1;
 static uint32_t synced_changes;
 static uint64_t last_auto_sync_cycle;
 static bool restore_failed;   /* do not publish a partial live tree */
@@ -57,7 +58,7 @@ typedef struct {
     uint32_t bytes;             /* payload bytes emitted */
     uint32_t limit;             /* never write past this slot's capacity */
     uint32_t crc;
-    uint8_t  buf[ATA_SECTOR_SIZE];
+    uint8_t  buf[BLOCK_SECTOR];
     uint32_t used;
     bool     ok;
     bool     lossy;      /* at least one node cannot be represented */
@@ -72,9 +73,9 @@ static void wr_mark_lossy(writer_t *w, const char *path) {
 
 static void wr_flush(writer_t *w) {
     if (!w->ok || !w->used) return;
-    if (w->used < ATA_SECTOR_SIZE)
-        memset(w->buf + w->used, 0, ATA_SECTOR_SIZE - w->used);
-    if (!ata_write(w->lba, 1, w->buf)) { w->ok = false; return; }
+    if (w->used < BLOCK_SECTOR)
+        memset(w->buf + w->used, 0, BLOCK_SECTOR - w->used);
+    if (!block_write(store_dev, w->lba, 1, w->buf)) { w->ok = false; return; }
     w->lba++;
     w->used = 0;
     memset(w->buf, 0, sizeof w->buf);
@@ -84,7 +85,7 @@ static void wr_put(writer_t *w, const void *src, size_t n) {
     const uint8_t *p = src;
     if (w->limit && w->bytes + n > w->limit) { w->ok = false; return; }
     while (n && w->ok) {
-        size_t room = ATA_SECTOR_SIZE - w->used;
+        size_t room = BLOCK_SECTOR - w->used;
         size_t take = n < room ? n : room;
         memcpy(w->buf + w->used, p, take);
         w->used += (uint32_t)take;
@@ -92,7 +93,7 @@ static void wr_put(writer_t *w, const void *src, size_t n) {
         n -= take;
         w->bytes += (uint32_t)take;
         w->crc = crc32_update(w->crc, (const uint8_t *)p - take, take);
-        if (w->used == ATA_SECTOR_SIZE) wr_flush(w);
+        if (w->used == BLOCK_SECTOR) wr_flush(w);
     }
 }
 
@@ -112,7 +113,7 @@ static void wr_record(writer_t *w, uint8_t type, const char *path, fs_node *file
     wr_put(w, path, plen);
     if (type != 1 || !file) return;
 
-    uint8_t chunk[ATA_SECTOR_SIZE];
+    uint8_t chunk[BLOCK_SECTOR];
     size_t off = 0;
     while (off < file->size && w->ok) {
         size_t n = file->size - off;
@@ -153,7 +154,7 @@ typedef struct {
     uint32_t lba;
     uint32_t remaining;         /* payload bytes left in this slot */
     uint32_t crc;
-    uint8_t  buf[ATA_SECTOR_SIZE];
+    uint8_t  buf[BLOCK_SECTOR];
     uint32_t pos, have;
     bool     ok;
 } reader_t;
@@ -167,9 +168,9 @@ static void rd_init(reader_t *r, uint32_t data_start, uint32_t payload_bytes) {
 
 static bool rd_fill(reader_t *r) {
     if (!r->remaining) return false;
-    if (!ata_read(r->lba, 1, r->buf)) { r->ok = false; return false; }
+    if (!block_read(store_dev, r->lba, 1, r->buf)) { r->ok = false; return false; }
     r->lba++;
-    r->have = ATA_SECTOR_SIZE;
+    r->have = BLOCK_SECTOR;
     r->pos = 0;
     return true;
 }
@@ -193,7 +194,7 @@ static void rd_get(reader_t *r, void *dst, size_t n) {
 /* --------------------------------------------------------------- helpers */
 
 static bool read_header(uint32_t sector, hdr_t *h) {
-    if (!ata_read(sector, 1, h)) return false;
+    if (!block_read(store_dev, sector, 1, h)) return false;
     return !memcmp(h->magic, STORE_MAGIC, 8) && h->version == STORE_VERSION;
 }
 
@@ -237,7 +238,7 @@ static bool validate_payload(const hdr_t *h) {
     if ((uint64_t)h->data_start + (h->payload_bytes + 511) / 512 > st.sectors) return false;
     reader_t r;
     rd_init(&r, h->data_start, h->payload_bytes);
-    uint8_t scratch[ATA_SECTOR_SIZE];
+    uint8_t scratch[BLOCK_SECTOR];
     uint32_t left = h->payload_bytes;
     while (left && r.ok) {
         uint32_t n = left > sizeof scratch ? (uint32_t)sizeof scratch : left;
@@ -328,7 +329,7 @@ static bool apply_payload(const hdr_t *h, uint32_t *applied) {
             n->store_seen = true;
             fs_truncate(n);
             uint32_t left = size;
-            uint8_t chunk[ATA_SECTOR_SIZE];
+            uint8_t chunk[BLOCK_SECTOR];
             uint32_t off = 0;
             while (left && r.ok) {
                 uint32_t take = left > sizeof chunk ? (uint32_t)sizeof chunk : left;
@@ -388,11 +389,16 @@ bool store_init(void) {
     memset(&st, 0, sizeof st);
     restore_failed = false;
     st.last_ok = true;
-    if (!ata_init()) {
-        set_error("no ATA disk");
+    if (block_count() == 0) block_init();
+    const block_dev_t *bd = block_primary();
+    if (!bd) {
+        set_error("no disk");
         return false;
     }
-    st.sectors = ata_info()->sectors;
+    store_dev = bd->index;
+    uint64_t disk_sectors = bd->sectors;
+    if (disk_sectors > 0xFFFFFFFFu) disk_sectors = 0xFFFFFFFFu;
+    st.sectors = (uint32_t)disk_sectors;
     if (st.sectors < STORE_RESERVED + 8) {
         set_error("disk too small");
         return false;
@@ -400,7 +406,7 @@ bool store_init(void) {
     uint32_t region = (st.sectors - STORE_RESERVED) / STORE_SLOTS;
     /* store_info stores the capacity in bytes; keep both slots inside uint32. */
     if (region > 0x7FFFFFu) region = 0x7FFFFFu;
-    st.capacity_bytes = region * ATA_SECTOR_SIZE;
+    st.capacity_bytes = region * BLOCK_SECTOR;
     st.ready = true;
     st.slot = STORE_SLOTS - 1;      /* first sync writes slot 0 */
     st.generation = 0;
@@ -447,12 +453,12 @@ bool store_init(void) {
 }
 
 bool store_sync(bool force) {
-    if (!st.ready) { set_error("no ATA disk"); return false; }
+    if (!st.ready) { set_error("no disk"); return false; }
     if (!force && fs_changes() == synced_changes) { st.last_ok = true; return true; }
     uint64_t t0 = arch_ticks_ms();
 
     uint32_t slot = (st.slot + 1) % STORE_SLOTS;
-    uint32_t data_start = STORE_RESERVED + slot * (st.capacity_bytes / ATA_SECTOR_SIZE);
+    uint32_t data_start = STORE_RESERVED + slot * (st.capacity_bytes / BLOCK_SECTOR);
     writer_t w;
     memset(&w, 0, sizeof w);
     w.lba = data_start;
@@ -484,7 +490,7 @@ bool store_sync(bool force) {
         return false;
     }
 
-    if (!ata_flush()) {
+    if (!block_flush(store_dev)) {
         st.last_ok = false;
         set_error("flush failed");
         return false;
@@ -498,10 +504,10 @@ bool store_sync(bool force) {
     h.payload_bytes = w.bytes;
     h.records = records;
     h.data_start = data_start;
-    h.capacity_sectors = st.capacity_bytes / ATA_SECTOR_SIZE;
+    h.capacity_sectors = st.capacity_bytes / BLOCK_SECTOR;
     h.payload_crc = w.crc;
     h.crc = hdr_crc(&h);
-    if (!ata_write(slot, 1, &h) || !ata_flush()) {
+    if (!block_write(store_dev, slot, 1, &h) || !block_flush(store_dev)) {
         st.last_ok = false;
         set_error("header write failed");
         return false;
@@ -509,9 +515,19 @@ bool store_sync(bool force) {
 
     /* Verify what actually reached the platter before trusting it. */
     hdr_t back;
-    if (!read_header(slot, &back) || memcmp(&back, &h, sizeof h) || !validate_payload(&back)) {
+    if (!read_header(slot, &back)) {
         st.last_ok = false;
-        set_error("read-back mismatch");
+        set_error("header read-back failed");
+        return false;
+    }
+    if (memcmp(&back, &h, sizeof h)) {
+        st.last_ok = false;
+        set_error("header read-back mismatch");
+        return false;
+    }
+    if (!validate_payload(&back)) {
+        st.last_ok = false;
+        set_error("payload read-back mismatch");
         return false;
     }
 
@@ -542,8 +558,8 @@ int store_selftest(stream_t *out) {
         stream_printf(out, "store: no ATA disk (ramfs only)\n");
         return 0;
     }
-    stream_printf(out, "store: %s, %lu KiB, %lu sectors\n", ata_info()->model,
-                  (unsigned long)(ata_capacity_bytes() / 1024),
+    stream_printf(out, "store: %s, %lu KiB, %lu sectors\n", block_at(store_dev)->model,
+                  (unsigned long)(block_capacity_bytes(store_dev) / 1024),
                   (unsigned long)st.sectors);
     bool sync_ok = store_sync(true);
     stream_printf(out, "  sync                       %s (%lu bytes, gen %lu, %lu ms)\n",

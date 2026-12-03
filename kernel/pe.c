@@ -111,7 +111,13 @@ static int resolve_imports(const uint8_t *d, size_t len, uint64_t base, proc_t *
             }
             uint64_t iat_va = base + ft + (uint64_t)ti * 8;
             uint64_t stub = THUNK_BASE + (uint64_t)api * THUNK_SIZE;
-            if (user_image_write(iat_va, &stub, 8) < 0) return fail(err, errlen, "IAT write failed");
+            /* The section is already protected by the time the import
+             * address table is bound; it is data, so make its page
+             * writable and never executable for this fixup. */
+            if (user_protect(iat_va, 8, UPROT_READ | UPROT_WRITE) < 0)
+                return fail(err, errlen, "IAT page is not writable");
+            if (user_copy_to(iat_va, &stub, 8) < 0)
+                return fail(err, errlen, "IAT write failed");
             imported++;
         }
     }

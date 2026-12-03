@@ -15,6 +15,9 @@
  * the kernel relies on.
  */
 #include "gfx.h"
+#include "paging.h"
+#include "pci.h"
+#include "bootinfo.h"
 
 /* ------------------------------------------------------------- Bochs VBE */
 
@@ -50,93 +53,15 @@ static uint16_t vbe_read(uint16_t index) {
     return inw(VBE_DISPI_IOPORT_DATA);
 }
 
-static uint32_t pci_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg) {
-    outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) |
-                ((uint32_t)fn << 8) | (reg & 0xFC));
-    return inl(0xCFC);
-}
-
+/* The Bochs/QEMU stdvga-compatible display is the only device whose mode
+ * is programmed through the DISPI ports.  It is used only when that PCI
+ * function (1234:1111) is actually present; a real GPU or a firmware GOP
+ * framebuffer goes through the Multiboot path instead. */
 static bool bochs_lfb_phys(uint64_t *out) {
-    for (uint8_t bus = 0; bus < 8; bus++) {
-        for (uint8_t dev = 0; dev < 32; dev++) {
-            for (uint8_t fn = 0; fn < 8; fn++) {
-                uint32_t id = pci_read32(bus, dev, fn, 0);
-                if ((id & 0xFFFF) == 0xFFFF) continue;
-                if ((id & 0xFFFF) != BOCHS_PCI_VENDOR || (id >> 16) != BOCHS_PCI_DEVICE)
-                    continue;
-                uint32_t bar0 = pci_read32(bus, dev, fn, 0x10) & 0xFFFFFFF0u;
-                if (!bar0) continue;   /* MMIO disabled until the mode is enabled */
-                *out = bar0;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-/* --------------------------------------------------------------- paging */
-
-static uint64_t *win_pdpt;
-static uint64_t *win_pd;
-
-static void flush_tlb(void) {
-    uint64_t cr3 = arch_read_cr3();
-    __asm__ volatile("mov %0, %%cr3" ::"r"(cr3) : "memory");
-}
-
-/* Allocate a fresh PML4 slot leading to one page directory. */
-static uint64_t *new_window(uint64_t virt) {
-    uint64_t *pml4 = (uint64_t *)(arch_read_cr3() & 0x000FFFFFFFFFF000ULL);
-    int i4 = (int)((virt >> 39) & 0x1FF);
-    uint64_t *pdpt = page_alloc();
-    uint64_t *pd = page_alloc();
-    if (!pdpt || !pd) {
-        if (pdpt) page_free(pdpt);
-        if (pd) page_free(pd);
-        return NULL;
-    }
-    pml4[i4] = (uint64_t)pdpt | 0x03;       /* present, writable (supervisor) */
-    pdpt[0] = (uint64_t)pd | 0x03;
-    flush_tlb();
-    return pd;
-}
-
-/* Map [phys, phys+bytes) at virt using 2 MiB pages.  Both addresses must be
- * 2 MiB aligned; callers align first and keep the offset themselves. */
-static bool map_2m(uint64_t virt, uint64_t phys, size_t bytes, uint64_t flags) {
-    if ((virt & 0x1FFFFF) || (phys & 0x1FFFFF)) return false;
-    uint64_t *pd;
-    if (virt == GFX_KERNEL_WINDOW) {
-        if (!win_pd) {
-            pd = new_window(virt);
-            if (!pd) return false;
-            win_pd = pd;
-            win_pdpt = (uint64_t *)(((uint64_t *)(arch_read_cr3() & 0x000FFFFFFFFFF000ULL))[(virt >> 39) & 0x1FF] & 0x000FFFFFFFFFF000ULL);
-        }
-        pd = win_pd;
-    } else {
-        uint64_t *pml4 = (uint64_t *)(arch_read_cr3() & 0x000FFFFFFFFFF000ULL);
-        int i4 = (int)((virt >> 39) & 0x1FF);
-        if (!(pml4[i4] & 1)) {
-            pd = new_window(virt);
-            if (!pd) return false;
-        } else {
-            uint64_t *pdpt = (uint64_t *)(pml4[i4] & 0x000FFFFFFFFFF000ULL);
-            int i3 = (int)((virt >> 30) & 0x1FF);
-            if (!(pdpt[i3] & 1)) {
-                uint64_t *npd = page_alloc();
-                if (!npd) return false;
-                pdpt[i3] = (uint64_t)npd | 0x07;
-            }
-            pd = (uint64_t *)(pdpt[i3] & 0x000FFFFFFFFFF000ULL);
-        }
-    }
-    size_t pages = (bytes + 0x1FFFFF) / 0x200000;
-    for (size_t i = 0; i < pages; i++) {
-        uint64_t idx = ((virt + i * 0x200000) >> 21) & 0x1FF;
-        pd[idx] = (phys + i * 0x200000) | flags | 0x80;  /* 0x80 = PS (2 MiB) */
-    }
-    flush_tlb();
+    const pci_dev_t *d = pci_find_id(BOCHS_PCI_VENDOR, BOCHS_PCI_DEVICE, 0);
+    if (!d) return false;
+    if (d->bar_io[0] || !d->bar_phys[0]) return false;
+    *out = d->bar_phys[0];
     return true;
 }
 
@@ -159,16 +84,14 @@ static void set_mode(uint32_t w, uint32_t h, uint32_t bpp, uint64_t phys, const 
     info.pitch = w;                    /* pixel pitch; bytes = pitch * bpp/8 */
     info.bytes = w * h * (bpp / 8);
     info.fb_phys = phys;
-    uint64_t base = ALIGN_DOWN(phys, 0x200000);
-    uint64_t delta = phys - base;
-    size_t span = (size_t)delta + info.bytes;
-    if (!map_2m(GFX_KERNEL_WINDOW, base, span, 0x03)) {
+    volatile uint8_t *mapped = paging_map(phys, info.bytes);
+    if (!mapped) {
         info.ready = false;
         info.source = "none";
         info.fb = NULL;
         return;
     }
-    info.fb = (volatile uint8_t *)(GFX_KERNEL_WINDOW + delta);
+    info.fb = mapped;
     clip_x0 = clip_y0 = 0;
     clip_x1 = (int)w;
     clip_y1 = (int)h;
@@ -212,41 +135,22 @@ static bool try_bochs(void) {
     return false;
 }
 
-typedef struct {
-    uint32_t flags;
-    uint32_t mem_lower, mem_upper;
-    uint32_t boot_device, cmdline;
-    uint32_t mods_count, mods_addr;
-    uint32_t syms[4];
-    uint32_t mmap_length, mmap_addr;
-    uint32_t drives_length, drives_addr;
-    uint32_t config_table, boot_loader_name;
-    uint32_t apm_table;
-    uint32_t vbe_control_info, vbe_mode_info;
-    uint16_t vbe_mode, vbe_interface_seg, vbe_interface_off, vbe_interface_len;
-    uint64_t framebuffer_addr;
-    uint32_t framebuffer_pitch, framebuffer_width, framebuffer_height;
-    uint8_t  framebuffer_bpp, framebuffer_type;
-} __attribute__((packed)) mb_info_t;
-
-#define MB_INFO_FRAMEBUFFER 0x00001000
-
-static bool try_multiboot(uint32_t mbi_addr) {
-    if (!mbi_addr) return false;
-    const mb_info_t *mbi = (const mb_info_t *)(uintptr_t)mbi_addr;
-    if (!(mbi->flags & MB_INFO_FRAMEBUFFER)) return false;
-    if (mbi->framebuffer_type != 1) return false;           /* 1 = RGB */
-    if (mbi->framebuffer_bpp != 24 && mbi->framebuffer_bpp != 32) return false;
-    if (mbi->framebuffer_width < 640 || mbi->framebuffer_height < 480) return false;
-    if (mbi->framebuffer_width > GFX_MAX_WIDTH || mbi->framebuffer_height > GFX_MAX_HEIGHT)
+/* A linear framebuffer supplied by the boot loader: the Multiboot 1 tag, or
+ * the Multiboot 2 framebuffer tag that GRUB's UEFI build provides.  This is
+ * the path a physical machine uses, with no device programming at all. */
+static bool try_multiboot(void) {
+    const bootinfo_t *bi = bootinfo();
+    if (!bi->fb_present) return false;
+    if (bi->fb_type != 1) return false;                       /* 1 = RGB */
+    if (bi->fb_bpp != 24 && bi->fb_bpp != 32) return false;
+    if (bi->fb_width < 640 || bi->fb_height < 480) return false;
+    if (bi->fb_width > GFX_MAX_WIDTH || bi->fb_height > GFX_MAX_HEIGHT) return false;
+    if (bi->fb_addr + (uint64_t)bi->fb_pitch * bi->fb_height > 0x1000000000ULL)
         return false;
-    if (mbi->framebuffer_addr + (uint64_t)mbi->framebuffer_pitch * mbi->framebuffer_height >
-        0x1000000000ULL) return false;
 
-    set_mode(mbi->framebuffer_width, mbi->framebuffer_height, mbi->framebuffer_bpp,
-             mbi->framebuffer_addr, "multiboot");
+    set_mode(bi->fb_width, bi->fb_height, bi->fb_bpp, bi->fb_addr, "boot-loader");
     if (!info.ready) return false;
-    info.pitch = mbi->framebuffer_pitch / (mbi->framebuffer_bpp / 8);
+    info.pitch = bi->fb_pitch / (bi->fb_bpp / 8);
     return true;
 }
 
@@ -266,11 +170,11 @@ bool gfx_probe(void) {
     return false;
 }
 
-bool gfx_init(uint32_t multiboot_info) {
+bool gfx_init(void) {
     memset(&info, 0, sizeof info);
     info.source = "none";
     if (try_bochs()) return true;
-    if (try_multiboot(multiboot_info)) return true;
+    if (try_multiboot()) return true;
     return false;
 }
 

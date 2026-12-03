@@ -27,6 +27,7 @@
 #include "proc.h"
 #include "compat.h"
 #include "store.h"
+#include "block.h"
 #include "apps.h"
 #include "ata.h"
 #include "net.h"
@@ -1330,17 +1331,18 @@ static void draw_sys(window_t *w) {
 
     gfx_text(cx + 14, y, "STORAGE", C_ACCENT2, 1); y += 14;
     if (store_ready()) {
-        ksnprintf(line, sizeof line, "%.32s", ata_info()->model);
+        const block_dev_t *bd = block_primary();
+        ksnprintf(line, sizeof line, "%.32s", bd ? bd->model : "disk");
         gfx_text(cx + 14, y, line, C_TEXT, 1); y += 12;
         ksnprintf(line, sizeof line, "%lu MiB disk, snapshot %lu KiB, gen %lu",
-                  (unsigned long)(ata_capacity_bytes() / (1024 * 1024)),
+                  (unsigned long)(bd ? bd->sectors / 2048 : 0),
                   (unsigned long)(si->bytes / 1024), (unsigned long)si->generation);
         gfx_text(cx + 14, y, line, C_TEXT, 1); y += 12;
         ksnprintf(line, sizeof line, "auto-save on, %lu packages",
                   (unsigned long)apps_count());
         gfx_text(cx + 14, y, line, C_TEXT, 1); y += 12;
     } else {
-        gfx_text(cx + 14, y, "no ATA disk: /home is volatile", C_WARN, 1); y += 12;
+        gfx_text(cx + 14, y, "no disk: /home is volatile", C_WARN, 1); y += 12;
         gfx_text(cx + 14, y, "attach a disk to keep files", C_DIM, 1); y += 12;
     }
     ksnprintf(line, sizeof line, "apps    %d packages under /apps", apps_count());
@@ -1510,8 +1512,8 @@ static void draw_net(window_t *w) {
     gfx_text(left, y, "NETWORK", C_ACCENT, 1);
     y += 15;
     if (!n->present) {
-        gfx_text(left, y, "No e1000 adapter found on this machine.", C_WARN, 1);
-        gfx_text(left, y + 14, "Start QEMU with -nic user,model=e1000 (make run does).", C_MUTED, 1);
+        gfx_text(left, y, "No supported network adapter found on this machine.", C_WARN, 1);
+        gfx_text(left, y + 14, "Use an e1000 or RTL8139 NIC (make run uses e1000).", C_MUTED, 1);
         (void)right; (void)line; (void)a; (void)b; (void)c;
         return;
     }

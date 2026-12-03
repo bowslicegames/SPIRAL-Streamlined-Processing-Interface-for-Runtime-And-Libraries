@@ -9,9 +9,9 @@ name: Release ISO
 # This file has to be on the default branch before "Run workflow" appears;
 # a tag push runs the copy that is present in the tagged commit.
 #
-# The ISO is built with GRUB's grub-mkrescue for BIOS (i386-pc) and is boot
-# tested in QEMU from CD-ROM before anything is published, so a broken image
-# cannot reach a release.
+# The ISO carries BIOS and UEFI El Torito entries and is boot-tested in QEMU
+# from CD-ROM on both firmware paths before anything is published, so a broken
+# image cannot reach a release.
 
 on:
   push:
@@ -29,17 +29,13 @@ on:
 permissions:
   contents: write
 
-env:
-  # BIOS boot only. Pinning the platform keeps the ISO identical no matter
-  # which other GRUB packages a runner image happens to ship.
-  GRUB_PLATFORM_DIR: /usr/lib/grub/i386-pc
-  QEMU: qemu-system-x86_64
-
 jobs:
   iso:
     name: Build ISO and publish release
-    # 24.04 (noble) is what this recipe was verified against: grub-pc-bin 2.12
-    # and xorriso 1.5.6 produce a BIOS ISO that boots Spiral from CD-ROM.
+    # 24.04 (noble) is what this recipe was verified against: grub-pc-bin 2.12,
+    # grub-efi-amd64-bin 2.12, xorriso 1.5.6, mtools and OVMF produce one
+    # hybrid ISO that boots Spiral from CD-ROM under BIOS and UEFI. Both paths
+    # are boot-tested below before the release is published.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -50,7 +46,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential python3 grub-pc-bin grub-common xorriso qemu-system-x86
+            build-essential python3 grub-pc-bin grub-efi-amd64-bin grub-common \
+            xorriso mtools qemu-system-x86 ovmf
 
       - name: Resolve the release tag
         id: tag
@@ -94,83 +91,43 @@ jobs:
           make
           test -s build/spiral.elf
 
-      - name: Assemble the ISO tree and build the ISO
+      - name: Run the base, IPv6 and 802.11 self-tests
+        run: |
+          set -euo pipefail
+          # make test covers the synthetic external IPv6 peer, SLAAC/router,
+          # loopback and the deterministic 802.11 fallback.  make test-wifi
+          # boots the same self-test with QEMU ivshmem-plain and the host
+          # radio peer, so the PCI 802.11 frame path is exercised too.
+          # make test-net exercises QEMU's user-network IPv6 router (RS/RA,
+          # SLAAC and link-local/global pings) plus DHCP, IPv4, HTTP and the
+          # socket ABI.
+          make test
+          make test-wifi
+          make test-net
+
+      - name: Build the hybrid ISO
         id: iso
         run: |
           set -euo pipefail
           version="${{ steps.tag.outputs.version }}"
           iso="spiral-os-${version}.iso"
 
-          rm -rf iso-root
-          mkdir -p iso-root/boot/grub
-          cp build/spiral.elf iso-root/boot/spiral.elf
-          cat > iso-root/boot/grub/grub.cfg <<'GRUBCFG'
-          set timeout=0
-          set default=0
-
-          menuentry "Spiral OS" {
-              multiboot /boot/spiral.elf
-              boot
-          }
-          GRUBCFG
-
-          echo "--- boot/grub/grub.cfg ---"
-          cat iso-root/boot/grub/grub.cfg
-
-          if [ ! -d "$GRUB_PLATFORM_DIR" ]; then
-            echo "::error::no GRUB BIOS modules at $GRUB_PLATFORM_DIR (install grub-pc-bin)"
-            exit 1
-          fi
-          grub-mkrescue -d "$GRUB_PLATFORM_DIR" -o "$iso" iso-root
-          test -s "$iso"
+          # scripts/mkiso.sh writes both the BIOS El Torito core and the
+          # UEFI FAT boot image, so there is no host-firmware default and no
+          # dependency on grub-mkrescue's /usr/share/grub font path.
+          make iso
+          test -s build/spiral.iso
+          cp build/spiral.iso "$iso"
           echo "ISO: $iso ($(stat -c%s "$iso") bytes)"
           echo "iso=$iso" >> "$GITHUB_OUTPUT"
 
-      - name: Boot-test the ISO in QEMU (BIOS, CD-ROM)
+      - name: Boot-test the ISO in QEMU (BIOS and UEFI)
         run: |
           set -euo pipefail
-          iso="${{ steps.iso.outputs.iso }}"
-          rm -f serial.log
-          echo "booting $iso from CD-ROM, then typing 'halt' at the shell ..."
-          # Boots the ISO, waits for conch and stops the machine with its own
-          # halt builtin, so a pass means GRUB loaded the kernel, the kernel
-          # reached user mode and the shell accepted a command.
-          # 'halt' is retyped every few seconds: the kernel clears the UART
-          # receive FIFO when it initialises the serial port, so a command sent
-          # while GRUB or early boot is still running would be thrown away.
-          # QEMU's exit status is what matters; the sender ends up SIGPIPE'd
-          # once the machine is off, which must not count as a failure.
-          set +e
-          set +o pipefail
-          { for _ in $(seq 1 12); do sleep 3; printf 'halt\n'; done; } | \
-            timeout 120 "$QEMU" -cdrom "$iso" -boot d -display none \
-              -serial stdio -no-reboot -m 256M -nic none > serial.log 2>&1
-          status=$?
-          set -eo pipefail
-
-          echo "--- serial console ---"
-          if [ -s serial.log ]; then
-            sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\r//g' serial.log
-          else
-            echo "(no output: QEMU did not start or wrote nothing)"
-          fi
-
-          # 124 means the guest never powered itself off (some QEMU builds
-          # ignore the ACPI poweroff); the markers below still have to be there.
-          case "$status" in
-            0 | 124) ;;
-            *)
-              echo "::error::QEMU failed with status $status"
-              exit 1
-              ;;
-          esac
-          for marker in "boot complete" "System halted"; do
-            if ! grep -q "$marker" serial.log; then
-              echo "::error::$iso did not reach '$marker' on the serial console"
-              exit 1
-            fi
-          done
-          echo "boot test: PASS (banner, shell prompt, halt)"
+          # scripts/iso-test.sh feeds 'halt' after the UART is initialised,
+          # requires the shell banner, the 8/8 baseline and System halted on
+          # both BIOS and UEFI/OVMF, and prints each log on failure.
+          ISO="${{ steps.iso.outputs.iso }}" scripts/iso-test.sh
 
       - name: Write checksums and release notes
         run: |
@@ -184,9 +141,10 @@ jobs:
 
           Built from this tag by .github/workflows/release-iso.yml:
 
-              make -> build/spiral.elf -> grub-mkrescue -d ${GRUB_PLATFORM_DIR} -> ${iso}
+              make -> build/spiral.elf -> scripts/mkiso.sh (BIOS + UEFI) -> ${iso}
 
-          and boot-tested from CD-ROM in QEMU before the release was published.
+          and boot-tested from CD-ROM in QEMU on BIOS and UEFI (OVMF) before the
+          release was published.
 
           Boot it in QEMU:
 
@@ -202,9 +160,12 @@ jobs:
 
           Limits:
 
-          * BIOS/CSM firmware only (Multiboot 1, x86_64); UEFI is not supported.
+          * Hybrid firmware image: BIOS/CSM and UEFI/OVMF are both boot-tested
+            from CD-ROM in QEMU in this workflow.
           * A live image, not an installer: it writes nothing to disk.
           * Booting from USB media or on physical hardware is not tested here.
+          * The hardware baseline in docs/BASELINE.md is measured by `baseline`
+            on the machine that actually booted.
           * SHA256SUMS is the checksum of the ISO.
           NOTES
           if [ -f "docs/RELEASE-${version}.md" ]; then
@@ -273,5 +234,5 @@ jobs:
             echo "| tag | \`${{ steps.tag.outputs.tag }}\` |"
             echo "| ISO | \`$iso\` ($(stat -c%s "$iso") bytes) |"
             echo "| SHA-256 | \`$(cut -d' ' -f1 SHA256SUMS)\` |"
-            echo "| boot test | PASS (QEMU, BIOS, CD-ROM) |"
+            echo "| boot test | PASS (QEMU, BIOS + UEFI, CD-ROM) |"
           } >> "$GITHUB_STEP_SUMMARY"

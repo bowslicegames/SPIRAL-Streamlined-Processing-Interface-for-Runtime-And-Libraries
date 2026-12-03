@@ -1,10 +1,11 @@
 /* Spiral - IPv6 foundation
  *
  * IPv6 lives beside the IPv4 stack rather than replacing it: link-local
- * address generation, neighbour discovery, ICMPv6 echo and UDP6 sockets over
- * the same e1000 driver.  Loopback (::1) is always available and is covered by
- * the in-kernel self-test; external IPv6 depends on a router that answers
- * neighbour discovery.
+ * address generation, neighbour discovery, ICMPv6 echo, router solicitation,
+ * router advertisement processing/SLAAC and UDP6 sockets over the same
+ * Ethernet driver.  Loopback
+ * (::1) is always available; the self-test also drives an external L2 peer,
+ * SLAAC and a router, none of which claims a real upstream IPv6 network.
  */
 #ifndef SPIRAL_NET6_H
 #define SPIRAL_NET6_H
@@ -22,13 +23,22 @@ typedef struct {
 typedef struct {
     bool     ready;
     bool     link_ready;
+    bool     global_ready;
+    bool     router_ready;
     net6_addr_t linklocal;
     net6_addr_t loopback;
+    net6_addr_t global;
+    net6_addr_t router;
+    uint8_t  global_prefix;
+    uint8_t  router_mac[6];
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
     uint32_t ns_sent, na_sent, nd_hits, nd_misses;
+    uint32_t rs_sent, rs_tries, ra_received;
+    uint64_t rs_next_ms;
 } net6_info_t;
 
 void net6_init(void);
+void net6_poll(void);
 bool net6_ready(void);
 const net6_info_t *net6_info(void);
 void net6_status(stream_t *out);

@@ -1,4 +1,4 @@
-Spiral OS 1.0.3 - demo transcript
+Spiral OS 1.0.next - demo transcript
 QEMU 8.2.2, x86_64, 256 MiB, no network. Prompts and echoed keystrokes are
 cleaned up for readability; the output is from real runs of this build.
 
@@ -18,7 +18,7 @@ cleaned up for readability; the output is from real runs of this build.
 [ ok ] conch shell ready, boot complete at 3 ms
 
 conch:/ uname -a
-Spiral spiral 1.0.3 x86_64 multiboot1/long-mode conch
+Spiral spiral 1.0.next x86_64 multiboot2/long-mode conch
 conch:/ run /bin/hello
 hello from a real Linux ELF64 binary
   pid=100 uid=0 argc=1
@@ -88,6 +88,7 @@ run `sync` before shutting down.
 
 The desktop was checked at 1024x768 with the three-window layout, the launcher
 paged to `5-18 of 18` with 18 packages, and the Files/Editor windows.
-A host tar published with `-fw_cfg name=opt/spiral/apps,file=apps.tar` appears
-in `/home/user/import`, and its executable top-level files are installed
-automatically at boot; `app import` re-scans the inbox.
+In an `APPS_TAR` build, a host tar published with
+`-fw_cfg name=opt/spiral/apps,file=apps.tar` appears in `/home/user/import`,
+and its executable top-level files are installed automatically at boot;
+`app import` re-scans the inbox.

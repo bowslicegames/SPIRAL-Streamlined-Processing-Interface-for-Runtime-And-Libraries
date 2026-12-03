@@ -9,9 +9,12 @@
 #include "desktop.h"
 #include "store.h"
 #include "apps.h"
-#include "ata.h"
+#include "block.h"
 #include "net.h"
 #include "wifi.h"
+#include "bootinfo.h"
+#include "platform.h"
+#include "baseline.h"
 
 static void banner(void) {
     static const char *const art[] = {
@@ -31,24 +34,29 @@ static void banner(void) {
 }
 
 void kmain(uint32_t magic, uint32_t mbi) {
+    bootinfo_init(magic, mbi);
     serial_init();
     console_init();
     banner();
 
-    if (magic != 0x2BADB002)
-        kprintf("\033[1;33m[warn]\033[0m unexpected boot magic %08x\n", magic);
+    if (!bootinfo()->valid)
+        kprintf("\033[1;33m[warn]\033[0m unrecognised boot magic %08x\n", magic);
 
     arch_init();
     mm_init();
+    /* CPU, ACPI, PCI and the disks are discovered before any section owns
+     * them, so the store and the desktop see the same hardware. */
+    platform_init();
 
     /* The framebuffer is probed before the sections start so the desktop and
      * the pointer can use the real screen size from the first frame. */
-    bool have_gfx = gfx_init(mbi);
+    bool have_gfx = gfx_init();
     proc_init();
     subsys_init();          /* fs, input, graphics, shell, desktop, personas */
     cpu_sti();
 
-    kprintf("\033[32m[ ok ]\033[0m multiboot1 -> long mode, paging, NX, 4-level tables\n");
+    kprintf("\033[32m[ ok ]\033[0m %s -> long mode, paging, NX, 4-level tables\n",
+            bootinfo_name());
     kprintf("\033[32m[ ok ]\033[0m gdt + tss, idt 256 vectors, pic, pit %lu Hz\n", arch_ticks_hz());
     kprintf("\033[32m[ ok ]\033[0m cpu: %s\n", cpu_brand());
 
@@ -62,14 +70,33 @@ void kmain(uint32_t magic, uint32_t mbi) {
 
     if (store_ready()) {
         const store_info_t *s = store_info();
-        kprintf("\033[32m[ ok ]\033[0m disk /dev/ata0: %s, %lu MiB, snapshot gen %lu (%lu files)\n",
-                ata_info()->model, (unsigned long)(ata_capacity_bytes() / (1024 * 1024)),
+        const block_dev_t *bd = block_primary();
+        kprintf("\033[32m[ ok ]\033[0m disk /dev/%s: %s (%s), %lu MiB, snapshot gen %lu (%lu files)\n",
+                bd ? bd->name : "?", bd ? bd->model : "unknown",
+                bd ? bd->driver : "none",
+                (unsigned long)(bd ? bd->sectors / 2048 : 0),
                 (unsigned long)s->generation, (unsigned long)s->records);
     } else {
-        kprintf("\033[1;33m[ .. ]\033[0m no ATA disk: ramfs only, /home is volatile\n");
+        kprintf("\033[1;33m[ .. ]\033[0m no disk: ramfs only, /home is volatile\n");
+    }
+
+    {
+        const platform_info_t *p = platform_info();
+        kprintf("\033[32m[ ok ]\033[0m platform %s firmware, loader %s, %u MiB, "
+                "ACPI %s, PCI %d devices\n",
+                p->firmware, p->loader ? p->loader : "unknown",
+                (unsigned)(p->mem_bytes / (1024 * 1024)),
+                p->acpi ? "present" : "absent", p->pci_devices);
     }
 
     wifi_init();
+    {
+        const wifi_info_t *w = wifi_info();
+        if (w->present)
+            kprintf("\033[32m[ ok ]\033[0m wifi: %s\n", w->backend);
+        else
+            kprintf("\033[1;33m[ .. ]\033[0m wifi: no radio\n");
+    }
 
     if (net_ready()) {
         const net_info_t *n = net_info();
@@ -77,7 +104,7 @@ void kmain(uint32_t magic, uint32_t mbi) {
                 n->model, n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4],
                 n->mac[5], n->link_up ? "up" : "down");
     } else {
-        kprintf("\033[1;33m[ .. ]\033[0m no network adapter (e1000); local features only\n");
+        kprintf("\033[1;33m[ .. ]\033[0m no network adapter (e1000 or rtl8139); local features only\n");
     }
 
     kprintf("\033[32m[ ok ]\033[0m personalities: linux-elf, android-dex, windows-pe, darwin-macho\n");
@@ -92,12 +119,15 @@ void kmain(uint32_t magic, uint32_t mbi) {
     } else {
         kprintf("\033[1;33m[warn]\033[0m no linear framebuffer: text console only\n");
     }
-    kprintf("\033[32m[ ok ]\033[0m conch shell ready, boot complete at %lu ms\n\n",
-            arch_ticks_ms());
+    baseline_note_boot(arch_ticks_ms());
+    kprintf("\033[32m[ ok ]\033[0m conch shell ready, boot complete at %lu ms\n",
+            (unsigned long)baseline_boot_ms());
+    baseline_boot_line();
+    kprintf("\n");
 
 #ifdef SPIRAL_SELFTEST
     int rc = selftest_run(true);
-    arch_exit_qemu(rc ? 1 : 0);
+    platform_test_exit(rc ? 1 : 0);
 #else
     /* With a framebuffer the desktop owns the screen; the serial console keeps
      * working because the window terminal mirrors its output there. */

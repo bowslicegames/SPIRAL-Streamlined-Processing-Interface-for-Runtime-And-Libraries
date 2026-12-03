@@ -6,11 +6,13 @@
 #include "compat.h"
 #include "store.h"
 #include "apps.h"
-#include "ata.h"
+#include "block.h"
 #include "net.h"
 #include "net6.h"
 #include "wifi.h"
 #include "kthread.h"
+#include "baseline.h"
+#include "platform.h"
 
 /* ------------------------------------------------------------------ state */
 
@@ -321,6 +323,8 @@ static int b_tree(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_df(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_sync(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_store(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_baseline(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_platform(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ip(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ping(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ipv6(int, char **, stream_t *, stream_t *, stream_t *);
@@ -378,6 +382,8 @@ static const builtin_t builtins[] = {
     { "tree",     b_tree,     "recursive listing" },
     { "df",       b_df,       "filesystem usage" },
     { "sync",     b_sync,     "save the in-memory tree to the disk" },
+    { "baseline", b_baseline, "hardware baseline check for this machine" },
+    { "platform", b_platform, "firmware, CPU, ACPI, PCI and display details" },
     { "store",    b_store,    "persistent store status" },
     { "ip",       b_ip,       "network status and configuration" },
     { "ping",     b_ping,     "send ICMP echo requests" },
@@ -1003,15 +1009,28 @@ static int b_sync(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
     return 0;
 }
 
+static int b_baseline(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)argc; (void)argv; (void)in; (void)err;
+    baseline_summary(out);
+    return baseline_meets() ? 0 : 1;
+}
+
+static int b_platform(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)argc; (void)argv; (void)in; (void)err;
+    platform_summary(out);
+    return 0;
+}
+
 static int b_store(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in; (void)err;
     const store_info_t *s = store_info();
     if (!store_ready()) {
-        stream_printf(out, "store: no ATA disk (ramfs only, nothing survives a reboot)\n");
+        stream_printf(out, "store: no disk (ramfs only, nothing survives a reboot)\n");
         return 0;
     }
-    const ata_info_t *a = ata_info();
-    stream_printf(out, "store: /dev/ata0  %s\n", a->model);
+    const block_dev_t *a = block_primary();
+    stream_printf(out, "store: /dev/%s  %s (%s)\n", a ? a->name : "none",
+                  a ? a->model : "no disk", a ? a->driver : "-");
     stream_printf(out, "  capacity   %lu KiB (%lu sectors)\n",
                   (unsigned long)(s->capacity_bytes / 1024), (unsigned long)s->sectors);
     stream_printf(out, "  snapshot   %lu bytes, %lu records, generation %lu, slot %c\n",
@@ -1170,7 +1189,7 @@ static int b_wifi(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
         stream_printf(out, "wifi scan: %d network%s\n", n, n == 1 ? "" : "s");
         for (int i = 0; i < n; i++)
             stream_printf(out, "  %-16s %4d dBm  ch %-3u %s\n", aps[i].ssid, aps[i].rssi,
-                          aps[i].channel, aps[i].secure ? "WPA2" : "open");
+                          aps[i].channel, aps[i].secure ? "PSK" : "open");
         return 0;
     }
     if (!strcmp(sub, "connect")) {

@@ -10,13 +10,25 @@ LD      ?= ld
 OBJCOPY ?= objcopy
 PYTHON  ?= python3
 
-BUILD   := build
+APPS_TAR ?=
+# Set GRUB_LIB to a non-system GRUB module prefix (for example an extracted
+# grub-pc-bin/grub-efi-amd64-bin tree).  Empty uses /usr/lib/grub.
+GRUB_LIB ?= /usr/lib/grub
+# The fw_cfg inbox is a different build (the code is compiled out otherwise),
+# so it gets its own object tree instead of silently reusing the stub.
+BUILD   := $(if $(APPS_TAR),build-fwcfg,build)
 CFLAGS  += -m64 -std=gnu11 -O2 -g \
            -ffreestanding -fno-builtin -fno-pic -fno-pie \
            -fno-stack-protector -fno-asynchronous-unwind-tables \
            -fno-unwind-tables -mgeneral-regs-only -mno-red-zone \
            -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
            -I kernel/include -MMD -MP $(CFLAGS_EXTRA)
+
+# The fw_cfg host inbox is a QEMU development convenience, not a platform
+# assumption: only an explicit APPS_TAR build compiles the port accesses in.
+ifneq ($(APPS_TAR),)
+CFLAGS += -DSPIRAL_FWCFG
+endif
 ASFLAGS := -m64 -g
 
 USER_CFLAGS := -m64 -O2 -g -ffreestanding -fno-builtin -nostdlib -static \
@@ -44,9 +56,18 @@ USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bi
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 
-.PHONY: all run run-disk disk gui gui-disk test test-storage test-restore test-net clean user initrd
+.PHONY: all run run-disk disk gui gui-disk test test-nic test-wifi test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
 
 all: $(IMAGE)
+
+# A bootable hybrid ISO through GRUB, independent of QEMU's -kernel loader.
+# scripts/mkiso.sh writes both El Torito entries: a BIOS core that reads the
+# CD and a standalone x86_64-efi GRUB in a FAT boot image for UEFI.
+iso: $(IMAGE)
+	IMAGE=$(IMAGE) BUILD=$(BUILD) GRUB_LIB=$(GRUB_LIB) scripts/mkiso.sh
+
+test-iso: iso
+	ISO=$(BUILD)/spiral.iso scripts/iso-test.sh
 
 -include $(KDEPS)
 
@@ -161,8 +182,10 @@ run: $(IMAGE)
 DISK ?= spiral-disk.img
 
 # `make run APPS_TAR=/host/apps.tar` publishes a host tar as the fw_cfg inbox.
-APPS_TAR ?=
-FWCFG := $(if $(APPS_TAR),-fw_cfg name=opt/spiral/apps,file=$(APPS_TAR))
+# The comma has to be a variable: inside $(if ...) a literal comma separates
+# the two arguments and would truncate the option to `name=opt/spiral/apps`.
+comma := ,
+FWCFG := $(if $(APPS_TAR),-fw_cfg name=opt/spiral/apps$(comma)file=$(APPS_TAR))
 
 disk:
 	@mkdir -p $(BUILD)
@@ -190,6 +213,12 @@ gui-disk: $(IMAGE) disk
 test:
 	scripts/test.sh
 
+test-nic:
+	NIC=user,model=e1000 scripts/test.sh
+
+test-wifi:
+	scripts/wifi-test.sh
+
 test-storage: $(IMAGE)
 	scripts/storage-test.sh
 
@@ -199,7 +228,13 @@ test-restore: $(IMAGE)
 test-net: $(IMAGE)
 	scripts/net-test.sh
 
+test-net-rtl: $(IMAGE)
+	NIC_DEVICE=rtl8139 scripts/net-test.sh
+
+test-fwcfg:
+	scripts/fwcfg-test.sh
+
 initrd: $(INITRD)
 
 clean:
-	rm -rf $(BUILD) build-test
+	rm -rf $(BUILD) build-test build-fwcfg

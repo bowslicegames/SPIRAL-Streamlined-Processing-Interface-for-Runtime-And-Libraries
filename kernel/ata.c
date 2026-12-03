@@ -1,19 +1,26 @@
-/* Spiral - ATA PIO block device */
+/* Spiral - IDE/ATA disk driver (PIO, polled)
+ *
+ * The controller is found on PCI (class 01/01) and driven through its own
+ * BARs when the firmware put it in native mode, or through the legacy
+ * 0x1F0/0x3F6 and 0x170/0x376 pairs otherwise.  All four drives are
+ * probed: primary/secondary channel, master/slave.  There is no IRQ14
+ * handler: every command is polled, so a disk works with interrupts off and
+ * in a machine where the IRQ line is not routed.
+ */
 #include "ata.h"
+#include "block.h"
+#include "pci.h"
 
-#define ATA_IO     0x1F0
-#define ATA_CTRL   0x3F6
-
-#define ATA_REG_DATA  0
-#define ATA_REG_ERR   1
-#define ATA_REG_FEAT  1
-#define ATA_REG_SEC   2
-#define ATA_REG_LBA0  3
-#define ATA_REG_LBA1  4
-#define ATA_REG_LBA2  5
-#define ATA_REG_DRIVE 6
-#define ATA_REG_STATUS 7
-#define ATA_REG_CMD   7
+#define ATA_DATA      0
+#define ATA_ERR       1
+#define ATA_FEATURES  1
+#define ATA_SECCOUNT  2
+#define ATA_LBA0      3
+#define ATA_LBA1      4
+#define ATA_LBA2      5
+#define ATA_DRIVE     6
+#define ATA_STATUS    7
+#define ATA_COMMAND   7
 
 #define ATA_SR_BSY  0x80
 #define ATA_SR_DRDY 0x40
@@ -21,200 +28,290 @@
 #define ATA_SR_DRQ  0x08
 #define ATA_SR_ERR  0x01
 
-#define ATA_CMD_READ  0x20
-#define ATA_CMD_WRITE 0x30
-#define ATA_CMD_READ48  0x24
-#define ATA_CMD_WRITE48 0x34
-#define ATA_CMD_FLUSH 0xE7
-#define ATA_CMD_IDENT 0xEC
+#define ATA_CMD_READ      0x20
+#define ATA_CMD_WRITE     0x30
+#define ATA_CMD_READ48    0x24
+#define ATA_CMD_WRITE48   0x34
+#define ATA_CMD_FLUSH     0xE7
+#define ATA_CMD_IDENTIFY  0xEC
 
-static ata_info_t info;
+typedef struct {
+    uint16_t io, ctrl;
+    bool     present;
+    bool     lba48;
+    uint32_t sectors;
+    char     model[44];
+    uint8_t  bus, dev, fn;
+    int      slave;
+    int      block;
+} ide_drive_t;
 
-static void delay_400ns(void) {
-    for (int i = 0; i < 4; i++) (void)inb(ATA_CTRL);
+static ide_drive_t drives[4];
+static int drive_count;
+
+static void ide_delay(void) {
+    for (int i = 0; i < 4; i++) (void)inb(0x3F6);
 }
 
-/* Poll until BSY is clear and the wanted status bits are set.  Returns false
- * on a device error or a timeout; both leave the channel idle again. */
-static bool wait_status(uint8_t want, bool want_drq) {
+/* Poll until BSY is clear.  A floating bus (0xFF) or an empty channel (0x00)
+ * ends the probe immediately instead of spinning for the whole timeout. */
+static bool ide_wait(const ide_drive_t *d, uint8_t ready_mask, bool want_drq) {
     for (int i = 0; i < 4000000; i++) {
-        uint8_t st = inb(ATA_IO + ATA_REG_STATUS);
-        if (st == 0xFF) return false;              /* floating bus: no device */
+        uint8_t st = inb(d->io + ATA_STATUS);
+        if (st == 0xFF) return false;
+        if (st == 0x00) {
+            /* A deselected or just-reset channel can read 0 for a moment;
+             * retry a bounded number of times instead of failing at once. */
+            if (i > 4000) return false;
+            cpu_relax();
+            continue;
+        }
         if (!(st & ATA_SR_BSY)) {
-            if (st & (ATA_SR_ERR | ATA_SR_DF)) { info.errors++; return false; }
+            if (st & (ATA_SR_ERR | ATA_SR_DF)) return false;
             if (want_drq && !(st & ATA_SR_DRQ)) { cpu_relax(); continue; }
-            if (want && (st & want) != want) { cpu_relax(); continue; }
+            if (ready_mask && (st & ready_mask) != ready_mask) {
+                cpu_relax();
+                continue;
+            }
             return true;
         }
         cpu_relax();
     }
-    info.errors++;
     return false;
 }
 
-static uint16_t identify_word(const uint16_t *id, int w) {
-    return id[w];
-}
-
-static void identify_model(const uint16_t *id) {
-    int o = 0;
-    for (int w = 27; w <= 46; w++) {
-        info.model[o++] = (char)(id[w] >> 8);
-        info.model[o++] = (char)(id[w] & 0xFF);
-    }
-    info.model[o] = 0;
-    /* trim trailing spaces */
-    while (o > 0 && (info.model[o - 1] == ' ' || info.model[o - 1] == 0)) info.model[--o] = 0;
-}
-
-bool ata_init(void) {
-    memset(&info, 0, sizeof info);
-    outb(ATA_CTRL, 0x02);              /* nIEN: poll, do not raise IRQ14 */
-    delay_400ns();
-
-    outb(ATA_IO + ATA_REG_DRIVE, 0xA0);
-    delay_400ns();
-    uint8_t st = inb(ATA_IO + ATA_REG_STATUS);
-    if (st == 0xFF || st == 0x00) return false;     /* nothing on the channel */
-
-    outb(ATA_IO + ATA_REG_SEC, 0);
-    outb(ATA_IO + ATA_REG_LBA0, 0);
-    outb(ATA_IO + ATA_REG_LBA1, 0);
-    outb(ATA_IO + ATA_REG_LBA2, 0);
-    outb(ATA_IO + ATA_REG_CMD, ATA_CMD_IDENT);
-    delay_400ns();
-
-    st = inb(ATA_IO + ATA_REG_STATUS);
-    if (st == 0) return false;
-    if (inb(ATA_IO + ATA_REG_LBA1) || inb(ATA_IO + ATA_REG_LBA2)) return false;
-
-    if (!wait_status(0, true)) return false;
-
-    uint16_t id[256];
-    for (int i = 0; i < 256; i++) id[i] = inw(ATA_IO + ATA_REG_DATA);
-    delay_400ns();
-
-    if (!identify_word(id, 0)) return false;
-    identify_model(id);
-
-    bool lba28 = (id[49] & (1u << 9)) != 0;
-    info.lba48 = (id[83] & (1u << 10)) != 0;
-    if (!lba28 && !info.lba48) return false;
-
-    uint32_t sectors28 = (uint32_t)id[60] | ((uint32_t)id[61] << 16);
-    if (info.lba48) {
-        /* Words 100..103 are the 48-bit count, little-endian: 100 is the low
-         * word and 103 the highest.  Getting this backwards clamps the size. */
-        uint32_t lo = (uint32_t)id[100] | ((uint32_t)id[101] << 16);
-        uint32_t hi = (uint32_t)id[102] | ((uint32_t)id[103] << 16);
-        if (hi) {
-            info.sectors = 0xFFFFFFFFu;   /* larger than LBA28 can address */
-        } else if (lo) {
-            info.sectors = lo;
-        } else {
-            info.sectors = sectors28;
-        }
+static bool ide_select(ide_drive_t *d, uint64_t lba, uint32_t count, bool write) {
+    uint8_t drive = (uint8_t)(0xA0 | (d->slave ? 0x10 : 0));
+    if (d->lba48) {
+        /* Drive/head: bits 7:5 = 101, bit 4 selects the drive, bit 6 = LBA. */
+        outb(d->io + ATA_DRIVE, (uint8_t)(0xE0 | (d->slave ? 0x10 : 0)));
+        ide_delay();
+        outb(d->io + ATA_FEATURES, 0);
+        outb(d->io + ATA_SECCOUNT, (uint8_t)(count >> 8));
+        outb(d->io + ATA_LBA0, (uint8_t)(lba >> 24));
+        outb(d->io + ATA_LBA1, (uint8_t)(lba >> 32));
+        outb(d->io + ATA_LBA2, (uint8_t)(lba >> 40));
+        outb(d->io + ATA_SECCOUNT, (uint8_t)count);
+        outb(d->io + ATA_LBA0, (uint8_t)lba);
+        outb(d->io + ATA_LBA1, (uint8_t)(lba >> 8));
+        outb(d->io + ATA_LBA2, (uint8_t)(lba >> 16));
+        outb(d->io + ATA_COMMAND, write ? ATA_CMD_WRITE48 : ATA_CMD_READ48);
     } else {
-        info.sectors = sectors28;
+        if (lba > 0x0FFFFFFFULL) return false;
+        outb(d->io + ATA_DRIVE, (uint8_t)(drive | ((lba >> 24) & 0x0F)));
+        ide_delay();
+        outb(d->io + ATA_FEATURES, 0);
+        outb(d->io + ATA_SECCOUNT, (uint8_t)count);
+        outb(d->io + ATA_LBA0, (uint8_t)lba);
+        outb(d->io + ATA_LBA1, (uint8_t)(lba >> 8));
+        outb(d->io + ATA_LBA2, (uint8_t)(lba >> 16));
+        outb(d->io + ATA_COMMAND, write ? ATA_CMD_WRITE : ATA_CMD_READ);
     }
-    if (info.sectors == 0) return false;
-
-    info.present = true;
     return true;
 }
 
-bool ata_present(void) { return info.present; }
-const ata_info_t *ata_info(void) { return &info; }
-uint64_t ata_capacity_bytes(void) {
-    return (uint64_t)info.sectors * ATA_SECTOR_SIZE;
-}
-
-/* Both PIO paths are present.  LBA48 is used whenever IDENTIFY advertises it,
- * including for low addresses, so the path is exercised by the 16 MiB test
- * disk.  LBA28 remains the fallback for older devices. */
-static void select_lba(uint32_t lba, uint32_t count, bool lba48, bool write) {
-    if (lba48) {
-        outb(ATA_IO + ATA_REG_DRIVE, 0x40);
-        delay_400ns();
-        outb(ATA_IO + ATA_REG_FEAT, 0);
-        outb(ATA_IO + ATA_REG_SEC, (uint8_t)(count >> 8));
-        outb(ATA_IO + ATA_REG_LBA0, (uint8_t)((uint64_t)lba >> 24));
-        outb(ATA_IO + ATA_REG_LBA1, (uint8_t)((uint64_t)lba >> 32));
-        outb(ATA_IO + ATA_REG_LBA2, (uint8_t)((uint64_t)lba >> 40));
-        outb(ATA_IO + ATA_REG_SEC, (uint8_t)count);
-        outb(ATA_IO + ATA_REG_LBA0, (uint8_t)lba);
-        outb(ATA_IO + ATA_REG_LBA1, (uint8_t)(lba >> 8));
-        outb(ATA_IO + ATA_REG_LBA2, (uint8_t)(lba >> 16));
-        outb(ATA_IO + ATA_REG_CMD, write ? ATA_CMD_WRITE48 : ATA_CMD_READ48);
-    } else {
-        outb(ATA_IO + ATA_REG_DRIVE, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
-        delay_400ns();
-        outb(ATA_IO + ATA_REG_FEAT, 0);
-        outb(ATA_IO + ATA_REG_SEC, (uint8_t)count);
-        outb(ATA_IO + ATA_REG_LBA0, (uint8_t)lba);
-        outb(ATA_IO + ATA_REG_LBA1, (uint8_t)(lba >> 8));
-        outb(ATA_IO + ATA_REG_LBA2, (uint8_t)(lba >> 16));
-        outb(ATA_IO + ATA_REG_CMD, write ? ATA_CMD_WRITE : ATA_CMD_READ);
-    }
-}
-
-bool ata_read(uint32_t lba, uint32_t count, void *buf) {
-    if (!info.present || !count) return false;
-    if ((uint64_t)lba + count > info.sectors) return false;
+static bool ide_read_op(block_dev_t *b, uint64_t lba, uint32_t count, void *buf) {
+    ide_drive_t *d = b->priv;
     uint8_t *out = buf;
+    if (!d || !d->present) return false;
 
     while (count) {
         uint32_t chunk = count > 128 ? 128 : count;
-        if (!wait_status(ATA_SR_DRDY, false)) return false;
-        select_lba(lba, chunk, info.lba48, false);
-
+        /* Select the drive before touching the status register: the probe
+         * leaves the (absent) slave selected, and a status read with a
+         * missing slave returns 0x00 on the channel. */
+        if (!ide_select(d, lba, chunk, false)) return false;
+        if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
         for (uint32_t s = 0; s < chunk; s++) {
-            if (!wait_status(0, true)) return false;
+            if (!ide_wait(d, 0, true)) return false;
             for (int i = 0; i < 256; i++) {
-                uint16_t v = inw(ATA_IO + ATA_REG_DATA);
+                uint16_t v = inw(d->io + ATA_DATA);
                 out[0] = (uint8_t)v;
                 out[1] = (uint8_t)(v >> 8);
                 out += 2;
             }
-            delay_400ns();
+            ide_delay();
         }
-        info.reads += chunk;
+        /* Wait for the command to complete before the next select: a
+         * drive/head write while BSY is set is ignored, which would leave
+         * the next command unissued and the next status read without DRQ. */
+        if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
         lba += chunk;
         count -= chunk;
     }
     return true;
 }
 
-bool ata_write(uint32_t lba, uint32_t count, const void *buf) {
-    if (!info.present || !count) return false;
-    if ((uint64_t)lba + count > info.sectors) return false;
+static bool ide_write_op(block_dev_t *b, uint64_t lba, uint32_t count,
+                         const void *buf) {
+    ide_drive_t *d = b->priv;
     const uint8_t *in = buf;
+    if (!d || !d->present) return false;
 
     while (count) {
         uint32_t chunk = count > 128 ? 128 : count;
-        if (!wait_status(ATA_SR_DRDY, false)) return false;
-        select_lba(lba, chunk, info.lba48, true);
-
+        if (!ide_select(d, lba, chunk, true)) return false;
+        if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
         for (uint32_t s = 0; s < chunk; s++) {
-            if (!wait_status(0, true)) return false;
+            if (!ide_wait(d, 0, true)) return false;
             for (int i = 0; i < 256; i++) {
                 uint16_t v = (uint16_t)(in[0] | ((uint16_t)in[1] << 8));
-                outw(ATA_IO + ATA_REG_DATA, v);
+                outw(d->io + ATA_DATA, v);
                 in += 2;
             }
-            delay_400ns();
+            ide_delay();
         }
-        info.writes += chunk;
+        if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
         lba += chunk;
         count -= chunk;
     }
     return true;
 }
 
-bool ata_flush(void) {
-    if (!info.present) return false;
-    if (!wait_status(ATA_SR_DRDY, false)) return false;
-    outb(ATA_IO + ATA_REG_CMD, ATA_CMD_FLUSH);
-    delay_400ns();
-    return wait_status(ATA_SR_DRDY, false);
+static bool ide_flush_op(block_dev_t *b) {
+    ide_drive_t *d = b->priv;
+    if (!d || !d->present) return false;
+    /* Select the drive without issuing a read command: a zero-sector read
+     * would start a bogus command and leave the channel busy for the flush. */
+    outb(d->io + ATA_DRIVE, (uint8_t)(0xA0 | (d->slave ? 0x10 : 0)));
+    ide_delay();
+    if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
+    outb(d->io + ATA_COMMAND, ATA_CMD_FLUSH);
+    ide_delay();
+    return ide_wait(d, ATA_SR_DRDY, false);
+}
+
+static void identify_model(ide_drive_t *d, const uint16_t *id) {
+    int o = 0;
+    for (int w = 27; w <= 46; w++) {
+        d->model[o++] = (char)(id[w] >> 8);
+        d->model[o++] = (char)(id[w] & 0xFF);
+    }
+    d->model[o] = 0;
+    while (o > 0 && (d->model[o - 1] == ' ' || d->model[o - 1] == 0))
+        d->model[--o] = 0;
+}
+
+static bool identify(uint16_t io, uint16_t ctrl, int slave, ide_drive_t *d) {
+    memset(d, 0, sizeof *d);
+    d->io = io;
+    d->ctrl = ctrl;
+    d->slave = slave;
+
+    outb(ctrl, 0x02);              /* nIEN: poll, no IRQ14 */
+    ide_delay();
+
+    outb(io + ATA_DRIVE, (uint8_t)(0xA0 | (slave ? 0x10 : 0)));
+    ide_delay();
+    uint8_t st = inb(io + ATA_STATUS);
+    if (st == 0xFF || st == 0x00) return false;
+
+    outb(io + ATA_SECCOUNT, 0);
+    outb(io + ATA_LBA0, 0);
+    outb(io + ATA_LBA1, 0);
+    outb(io + ATA_LBA2, 0);
+    outb(io + ATA_COMMAND, ATA_CMD_IDENTIFY);
+    ide_delay();
+
+    st = inb(io + ATA_STATUS);
+    if (st == 0) return false;
+    /* A non-ATA device (ATAPI/SATA bridge) puts its signature in LBA1/2. */
+    if (inb(io + ATA_LBA1) || inb(io + ATA_LBA2)) return false;
+
+    if (!ide_wait(d, 0, true)) return false;
+
+    uint16_t id[256];
+    for (int i = 0; i < 256; i++) id[i] = inw(io + ATA_DATA);
+    ide_delay();
+
+    if (!id[0]) return false;
+    identify_model(d, id);
+
+    bool lba28 = (id[49] & (1u << 9)) != 0;
+    bool lba48 = (id[83] & (1u << 10)) != 0;
+    if (!lba28 && !lba48) return false;
+
+    uint32_t sectors28 = (uint32_t)id[60] | ((uint32_t)id[61] << 16);
+    uint32_t sectors = sectors28;
+    if (lba48) {
+        uint32_t lo = (uint32_t)id[100] | ((uint32_t)id[101] << 16);
+        uint32_t hi = (uint32_t)id[102] | ((uint32_t)id[103] << 16);
+        if (lo) sectors = lo;
+        if (hi) sectors = 0xFFFFFFFFu;     /* larger than LBA28 can address */
+    }
+    if (!sectors) return false;
+
+    /* Logical sector size: word 106 bits 3..0 are a log2 power of two.
+     * A 4K-native disk would need read-modify-write at this layer; it is
+     * reported and skipped rather than silently mis-addressed. */
+    uint32_t log_size = (id[106] & 0x0F);
+    uint32_t sector_size = 1u << (log_size + 9);
+    if (sector_size != 512) {
+        kprintf("\033[1;33m[warn]\033[0m IDE %s: %u-byte logical sectors "
+                "not supported, disk skipped\n", d->model, sector_size);
+        return false;
+    }
+
+    d->lba48 = lba48;
+    d->sectors = sectors;
+    d->present = true;
+    return true;
+}
+
+static void register_drive(ide_drive_t *d, uint8_t bus, uint8_t dev, uint8_t fn,
+                           int index) {
+    char name[16];
+    ksnprintf(name, sizeof name, "hd%c", (char)('a' + index));
+    int slot = block_register("ide", name, d->model, bus, dev, fn, false,
+                              d->lba48, d->sectors, 512, d,
+                              ide_read_op, ide_write_op, ide_flush_op);
+    d->block = slot;
+}
+
+static void probe_channel(uint16_t io, uint16_t ctrl, uint8_t bus, uint8_t dev,
+                          uint8_t fn) {
+    for (int slave = 0; slave < 2 && drive_count < 4; slave++) {
+        ide_drive_t *d = &drives[drive_count];
+        if (!identify(io, ctrl, slave, d)) continue;
+        register_drive(d, bus, dev, fn, drive_count);
+        drive_count++;
+    }
+}
+
+void ide_probe(void) {
+    const pci_dev_t *ide = pci_find_class(0x01, 0x01, 0xFF, 0);
+    bool native_primary = false, native_secondary = false;
+    uint16_t pri_io = 0x1F0, pri_ctrl = 0x3F6;
+    uint16_t sec_io = 0x170, sec_ctrl = 0x376;
+    uint8_t bus = 0, dev = 0, fn = 0;
+
+    if (ide) {
+        bus = ide->bus; dev = ide->dev; fn = ide->fn;
+        pci_enable(ide, true, true, true);   /* I/O + memory + bus master */
+        bool native = (ide->prog_if & 0x80) != 0;   /* bus-master capable */
+        native_primary = native && (ide->prog_if & 0x01) != 0;
+        native_secondary = native && (ide->prog_if & 0x04) != 0;
+        if (native_primary && ide->bar_size[0] >= 8 && ide->bar_size[1] >= 4) {
+            pri_io = (uint16_t)ide->bar_phys[0];
+            pri_ctrl = (uint16_t)ide->bar_phys[1];
+        }
+        if (native_secondary && ide->bar_size[2] >= 8 && ide->bar_size[3] >= 4) {
+            sec_io = (uint16_t)ide->bar_phys[2];
+            sec_ctrl = (uint16_t)ide->bar_phys[3];
+        }
+    }
+
+    probe_channel(pri_io, pri_ctrl, bus, dev, fn);
+    probe_channel(sec_io, sec_ctrl, bus, dev, fn);
+
+    /* Leave both channels on the master: probing the nonexistent slave
+     * selects it, and the next status read would return 0 until the master
+     * is re-selected. */
+    outb(pri_io + ATA_DRIVE, 0xA0);
+    ide_delay();
+    outb(sec_io + ATA_DRIVE, 0xA0);
+    ide_delay();
+
+    if (!drive_count)
+        kprintf("[ .. ] IDE: no disk on the primary or secondary channel\n");
 }

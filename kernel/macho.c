@@ -62,7 +62,11 @@ int macho_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
                 uint64_t prot = UPROT_READ;
                 if (initprot & 2) prot |= UPROT_WRITE;
                 if (initprot & 4) prot |= UPROT_EXEC;
-                if (user_ensure(vmaddr, vmsize, prot) < 0)
+                /* Fill the segment writable and non-executable, then
+                 * apply its final protection, so an R-X __TEXT
+                 * segment can be written without CR0.WP faults. */
+                uint64_t load = (prot | UPROT_WRITE) & ~UPROT_EXEC;
+                if (user_ensure(vmaddr, vmsize, load) < 0)
                     return fail(err, errlen, "out of user memory for Mach-O segments");
                 if (filesize) {
                     if (fileoff > len || filesize > len - fileoff)
@@ -70,6 +74,8 @@ int macho_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
                     if (user_image_write(vmaddr, d + fileoff, filesize) < 0)
                         return fail(err, errlen, "segment copy failed");
                 }
+                if (user_protect(vmaddr, vmsize, prot) < 0)
+                    return fail(err, errlen, "could not apply segment protections");
             }
         } else if (cmd == LC_MAIN) {
             entryoff = rd64(d + off + 8);

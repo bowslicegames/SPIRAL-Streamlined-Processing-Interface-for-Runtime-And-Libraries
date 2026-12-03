@@ -256,8 +256,13 @@ static addrspace_t *user_space_clone(addrspace_t *src) {
         if (*pte & 0x2) flags |= UPROT_WRITE;
         if (!(*pte & (1ULL << 63))) flags |= UPROT_EXEC;
         user_space_activate(dst);
-        if (user_ensure(va, PAGE_SIZE, flags) < 0) ok = false;
+        /* Fill the private copy writable and non-executable, then apply
+         * the source's final protection.  Writing straight into an R-X
+         * text page would fault once CR0.WP is set. */
+        uint64_t load = (flags | UPROT_WRITE) & ~UPROT_EXEC;
+        if (user_ensure(va, PAGE_SIZE, load) < 0) ok = false;
         else memcpy((void *)va, tmp, PAGE_SIZE);
+        if (ok && user_protect(va, PAGE_SIZE, flags) < 0) ok = false;
         user_space_activate(src);
     }
     page_free(tmp);

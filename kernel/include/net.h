@@ -1,11 +1,12 @@
 /* Spiral - network stack
  *
- * One Ethernet driver (QEMU's e1000) behind a small IPv4 stack: ARP, ICMP,
- * UDP, TCP, DHCP, DNS and HTTP.  Sockets are a bounded table owned by the
- * kernel; the shell, the desktop and the Linux personality all use the same
- * API, so a foreign binary gets exactly the networking the UI shows.
+ * Two Ethernet backends -- an Intel 82540EM (e1000) and a Realtek RTL8139
+ * -- behind a small IPv4 stack: ARP, ICMP, UDP, TCP, DHCP, DNS and HTTP.
+ * Sockets are a bounded table owned by the kernel; the shell, the desktop
+ * and the Linux personality all use the same API, so a foreign binary gets
+ * exactly the networking the UI shows.
  *
- * Everything is polling based: there is no IRQ handler for the NIC, so
+ * Everything is polling based: there is no IRQ handler for either NIC, so
  * `net_poll()` drains the receive ring and runs the TCP timers.  Any blocking
  * call pumps it while it waits.
  */

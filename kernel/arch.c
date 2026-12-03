@@ -1,6 +1,7 @@
 /* Spiral kernel - x86_64 architectural setup */
 #include "kernel.h"
 #include "proc.h"
+#include "platform.h"
 
 /* Symbols from isr.S */
 extern void *isr_stub_table[];
@@ -344,33 +345,21 @@ const char *cpu_brand(void) {
 }
 
 void arch_reboot(void) {
-    cpu_cli();
-    outb(0xCF9, 0x06);
-    for (volatile int i = 0; i < 100000; i++) io_wait();
-    /* legacy keyboard controller reset */
-    for (volatile int i = 0; i < 10000; i++) io_wait();
-    outb(0x64, 0xFE);
-    /* fall through to a triple fault */
-    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) null_idt = {0, 0};
-    __asm__ volatile("lidt %0; int3" ::"m"(null_idt));
-    arch_halt_forever();
+    platform_reboot();
 }
 
 void arch_poweroff(void) {
-    cpu_cli();
-    outw(0x604, 0x2000);   /* QEMU ACPI poweroff */
-    outw(0xB004, 0x2000);  /* older QEMU/Bochs */
-    outw(0x4004, 0x3400);  /* VirtualBox */
-    arch_halt_forever();
-}
-
-void arch_exit_qemu(int code) {
-    outl(0xF4, (uint32_t)((code << 1) | 1));
-    arch_halt_forever();
+    platform_poweroff();
 }
 
 void arch_init(void) {
-    uint64_t cr4;
+    uint64_t cr0, cr4;
+    /* Write-protect the page tables: a supervisor write to a read-only page
+     * must fault, so the baseline's W^X check is true and a wild kernel
+     * pointer cannot silently rewrite .text. */
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= (1ULL << 16);                /* CR0.WP */
+    __asm__ volatile("mov %0, %%cr0" :: "r"(cr0));
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= (1ULL << 9) | (1ULL << 10); /* OSFXSR + OSXMMEXCPT */
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));

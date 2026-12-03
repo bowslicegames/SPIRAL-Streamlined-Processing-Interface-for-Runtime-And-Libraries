@@ -75,7 +75,12 @@ int elf_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
         if (pflags & 2) prot |= UPROT_WRITE;
         if (pflags & 1) prot |= UPROT_EXEC;
 
-        int rc = user_ensure(vaddr, memsz, prot);
+        /* The loader fills the segment before the process runs, so map it
+         * writable and non-executable for the copy and apply the final
+         * R/RW/X protections afterwards.  This keeps the guest W^X rule
+         * true even while a read-only text segment is being filled. */
+        uint64_t load_flags = (prot | UPROT_WRITE) & ~UPROT_EXEC;
+        int rc = user_ensure(vaddr, memsz, load_flags);
         if (rc < 0) return fail(err, errlen, "out of user memory while mapping segments");
 
         if (filesz) {
@@ -86,6 +91,8 @@ int elf_load(fs_node *file, proc_t *p, char *err, size_t errlen) {
             rc = user_image_zero(vaddr + filesz, memsz - filesz);
             if (rc < 0) return fail(err, errlen, "segment zero-fill failed");
         }
+        if (user_protect(vaddr, memsz, prot) < 0)
+            return fail(err, errlen, "could not apply the segment protections");
         if (vaddr + memsz > max_end) max_end = vaddr + memsz;
         loads++;
     }

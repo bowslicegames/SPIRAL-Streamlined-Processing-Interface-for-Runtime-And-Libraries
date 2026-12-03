@@ -69,14 +69,17 @@ implemented, and there is no `getaddrinfo`/resolver library, so a program must
 resolve names itself (or connect to a literal address). A timed-out blocking
 `read`/`write` returns `-EAGAIN`; `shutdown` sends FIN and keeps the descriptor
 open (the read half is not closed separately). Connections to `127.0.0.1` or
-the machine's own address are delivered locally. IPv6 provides link-local
-addresses, loopback, ICMPv6 echo, neighbour discovery and UDP6; IPv6 TCP,
-SLAAC, DHCPv6 and global addresses are absent. No raw sockets,
+the machine's own address are delivered locally. IPv6 provides link-local and
+SLAAC global addresses, loopback, ICMPv6 echo, neighbour discovery, router
+solicitation/advertisements and UDP6; QEMU's user-network router is tested in
+`make test-net`. IPv6 TCP, DHCPv6 and real LAN/Internet upstream routing are
+absent.
+No raw sockets,
 `sendmsg`/`recvmsg` scatter-gather or `socketpair`.
 
-**Not supported:** 32-bit ELF, ARM64 ELF, shared libraries, threads, signals
-with handlers, `io_uring`, `epoll`, `poll`/`select`, non-blocking sockets,
-IPv6, raw sockets and TLS.
+**Not supported:** 32-bit ELF, ARM64 ELF, shared libraries, user threads,
+signals with handlers, `io_uring`, `epoll`, `poll`/`select`, non-blocking
+sockets, IPv6 TCP/DHCPv6/upstream routing, raw sockets and TLS.
 
 ## Windows
 
@@ -182,7 +185,8 @@ desktop launcher shows each package with a `RUN` or `INFO` badge. Installation
 persists when an ATA disk is attached; without one, `/apps` is RAM-only. The
 registry holds up to 32 packages, each binary up to 4 MiB.
 
-To bring a file from the host, publish a tar through QEMU's fw_cfg device:
+To bring a file from the host, build with `APPS_TAR` and publish a tar through
+the test machine's fw_cfg device (the normal boot does not require it):
 
 ```sh
 tar -C /path/to/apps -cf /tmp/apps.tar hello.exe tool.elf

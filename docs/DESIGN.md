@@ -13,8 +13,8 @@ These are properties of the system as built, not aspirations:
 
 | Property | Spiral | A mainstream system |
 |---|---|---|
-| Boot to a usable shell | **2–5 ms** in QEMU (measured, `boot complete at N ms`) | seconds |
-| Whole OS image | **440,300 bytes** | gigabytes |
+| Boot to a usable shell | **~47 ms** on the QEMU test machine (measured, `boot complete at N ms`; target <= 3000 ms) | seconds |
+| Whole OS image | **547,432 bytes** | gigabytes |
 | Restart a subsystem | **2 µs – 14.3 ms** per section, in place, without a reboot | reboot required |
 | Source to read | ~9k lines of C/asm in a small tree | millions of lines |
 | Foreign binaries in one box | ELF64, PE32+, Mach-O, DEX in one kernel | one ABI family each |
@@ -37,24 +37,29 @@ down and empty page tables are released.
 Windows, Linux and macOS each contain decades of work that this project does not
 replicate:
 
-* **Drivers.** Spiral supports what QEMU exposes on x86_64 with the BIOS: VGA
-  text, serial, PS/2 keyboard and mouse, a linear framebuffer through Bochs
-  VBE, a COM2 touch digitizer, PIT, PIC, one polled ATA PIO disk and one
-  polled e1000 Ethernet controller. There is no AHCI/NVMe, USB, GPU, Wi-Fi,
-  audio, ACPI power management or SMP bring-up.
+* **Drivers.** Spiral supports the standard x86_64 machine the boot loader,
+  ACPI and PCI report: ACPI power management (S5 and reset), PCI legacy or
+  ECAM configuration, IDE/ATA, AHCI/SATA and NVMe disks behind one block
+  interface, PS/2 keyboard and mouse, a linear framebuffer (Multiboot or Bochs
+  VBE), an e1000-compatible NIC and a COM2 touch digitizer. There is no USB,
+  GPU, Wi-Fi radio, audio, TPM or SMP bring-up. QEMU is the test machine,
+  not a requirement: the same paths are standard chipset interfaces.
 * **Ecosystems.** No full browser engine (the built-in Browser renders text
   only), office suites, games, container runtimes or app stores. `app install` copies one self-contained runnable binary at a
   time; there are no dependencies, updates or signatures. A host tar can be
-  brought in through QEMU's fw_cfg device (2 MiB) and installed with
-  `app import`, up to 32 packages. The shell runs five demo packages and its
+  brought in through an optional host-published fw_cfg tar (2 MiB, used by the
+  QEMU test harness and compiled only into `APPS_TAR` builds) and installed
+  with `app import`, up to 32 packages. The shell runs five demo packages and its
   own builtins.
-* **Security.** There is no user model, no capabilities, no ASLR/KASLR, no
-  audit trail, and the kernel image itself is still linked RWX. User mappings
-  are W^X and live in private page tables; ring 3 + NX + U/S pages is a start,
-  not a security architecture.
+* **Security.** There is no user model, no capabilities, no ASLR/KASLR and no
+  audit trail, and the kernel image itself is still linked RWX (the linker
+  warns). User mappings are W^X, live in private page tables, and CR0.WP now
+  write-protects kernel pages after the baseline caught it being off; ring 3 +
+  NX + U/S pages + WP is a start, not a security architecture.
 * **Scale.** A 16-slot round-robin, timer-preemptive process table (one CPU),
-  cooperative kernel threads, IPv4 plus an IPv6 foundation (no IPv6 TCP or
-  SLAAC, TLS or firewall language), one ATA
+  cooperative kernel threads, IPv4 plus an IPv6 foundation (link-local,
+  SLAAC/global, UDP6, QEMU user-network IPv6 and synthetic external ND; no
+  IPv6 TCP, DHCPv6, TLS or firewall language), one ATA
   disk and no partitions or journal. Storage is a whole-tree snapshot, not a
   general filesystem.
 * **ABI coverage.** The Linux syscall list is ~40 calls; glibc-level programs
@@ -220,7 +225,7 @@ Recorded because they shaped the design:
    metadata, replacing whole-tree snapshots.
 3. ELF dynamic linking, a PE DLL loader and package dependencies.
 4. ARM64 execution mode (iOS/Android native), or an AOT/JIT bridge.
-5. HTTPS/TLS, IPv6 and a graphics stack.
+5. HTTPS/TLS, full IPv6 routing and a graphics stack.
 6. A capability-based security model with verified boot.
 7. Drivers: AHCI/NVMe, USB HID, virtio-net, framebuffer.
 

@@ -14,7 +14,7 @@
 
 typedef struct {
     bool      ready;
-    const char *source;         /* "bochs-vbe", "multiboot" or "none" */
+    const char *source;         /* "bochs-vbe", "boot-loader" or "none" */
     uint32_t  width, height;    /* pixels */
     uint32_t  pitch;            /* pixels per scanline */
     uint32_t  bpp;              /* bits per pixel (32 or 24) */
@@ -28,7 +28,7 @@ typedef struct {
 /* Colour helpers: 0x00RRGGBB */
 #define GFX_RGB(r, g, b) ((uint32_t)(((r) << 16) | ((g) << 8) | (b)))
 
-bool  gfx_init(uint32_t multiboot_info);
+bool  gfx_init(void);
 bool  gfx_probe(void);              /* re-detect a mode, keeping the old one on failure */
 bool  gfx_ready(void);
 const gfx_info_t *gfx_info(void);

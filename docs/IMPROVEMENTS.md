@@ -1,0 +1,143 @@
+# Spiral improvements: the 31-section manifest
+
+This is the working list behind "make Spiral better than Windows". The original
+31-item list was given in an earlier conversation and was not stored in this
+repository; this manifest is a faithful reconstruction from the system as it
+exists in this tree, so every section points at code instead of describing a
+wish. Where a section is not implemented it says so and names the baseline
+hook it will build on.
+
+Status legend: **done** = implemented and covered by `make test` or one of the
+named hardware tests (`test-storage`, `test-net`, `test-net-rtl`,
+`test-fwcfg`); **partial** = works for the documented subset or is built but
+not exercised on this runner; **next** = not implemented yet, with the hook
+already in the baseline.
+
+## Firmware and boot
+
+1. **Dual Multiboot 1 + 2 handoff — done.** `kernel/boot32.S` publishes both
+   headers; `kernel/bootinfo.c` parses either tag list and reports missing data
+   instead of assuming QEMU. Covered by the boot line and `make test`.
+2. **GRUB / UEFI ISO — partial.** `scripts/mkiso.sh` builds both El Torito
+   entries: a BIOS core and a standalone x86_64-efi GRUB in a FAT image.
+   `make test-iso` boots the same ISO under BIOS and UEFI/OVMF and requires the
+   shell, the 8/8 baseline and `halt` on both; the `Release ISO` workflow runs
+   the same test. Physical UEFI firmware, Secure Boot and USB boot are still
+   not tested.
+3. **Loader-independent memory map — done.** Lower/upper memory and the full
+   memory map are read from either Multiboot tag, with a conservative fallback
+   and a 2 MiB start bound so a loader that places its info block at 1 MiB is
+   parsed correctly (`kernel/bootinfo.c`).
+4. **Framebuffer handoff — done.** A Multiboot linear framebuffer is used when
+   present; Bochs VBE is the legacy fallback (`kernel/gfx.c`). A text console
+   remains when neither exists.
+
+## CPU, memory and security
+
+5. **64-bit long mode and 4-level paging — done.** Spiral's own stage 1 builds
+   the tables and enters long mode; the baseline verifies it on the running CPU.
+6. **NX and W^X — done.** `EFER.NXE` is required by the baseline; user
+   mappings are never writable and executable at once (`kernel/proc.c`), the ELF,
+   PE and Mach-O loaders fill writable+NX and then apply final protections,
+   and `CR0.WP=1` write-protects kernel pages (`kernel/arch.c`). The baseline
+   caught and fixed three real loader faults here.
+7. **Heap and frame allocators — done.** `kernel/mm.c` provides a coalescing
+   heap and a zeroed 4 KiB frame allocator with statistics and self-checks.
+8. **On-demand MMIO window — done.** `kernel/paging.c` maps ACPI tables, PCI
+   ECAM and device BARs in one 256 MiB higher-half window instead of assuming
+   identity-mapped QEMU devices.
+9. **SMEP/SMAP — next.** CPUID is probed (`platform.has_smep`, `has_smap`) and
+   the baseline reports them, but CR4.SMEP/SMAP are not enabled yet. The hook is
+   `arch_init()` in `kernel/arch.c`.
+10. **Kernel stack protection — next.** The kernel is built without a stack
+    protector (`-fno-stack-protector`) for freestanding simplicity; a guard
+    page per kernel stack exists through the frame allocator, but canaries are
+    not enabled.
+
+## Devices and storage
+
+11. **ACPI discovery and power — done.** RSDP/XSDT/FADT/MADT/MCFG/HPET are
+    parsed with corrected offsets, `_S5_` is scanned, and S5 poweroff works
+    (`kernel/acpi.c`, `kernel/platform.c`). The FADT reset register is parsed
+    at the correct offset with chipset/8042 fallbacks, but QEMU exposes no
+    reset register, so only the fallback path is exercised here.
+12. **PCI legacy + ECAM enumeration — done.** Every function of every present
+    slot is scanned, BARs are sized, and ECAM is used when MCFG advertises it
+    (`kernel/pci.c`).
+13. **IDE/ATA — done.** Polled PIO with LBA48 (`kernel/ata.c`), behind the
+    block interface.
+14. **AHCI/SATA — done.** Polled AHCI with COMRESET, command lists, PRDT DMA
+    and IDENTIFY (`kernel/ahci.c`); verified read/write and persistence in
+    QEMU.
+15. **NVMe — done.** Polled admin/I/O queue pairs, phase-bit completion,
+    PRP1 transfers and 4K-namespace read-modify-write (`kernel/nvme.c`);
+    verified read/write and persistence in QEMU.
+16. **Block abstraction — done.** `kernel/block.c` gives one 512-byte-sector
+    interface for IDE, AHCI and NVMe, and `block_primary()` picks the disk the
+    store uses.
+17. **Persistent `/home` — done.** `kernel/store.c` snapshots ramfs to the
+    primary disk and restores it at boot with generation checks; verified
+    across reboots on both AHCI and NVMe.
+18. **NVMe 4K namespaces — done.** Native 4K namespaces are supported with
+    read-modify-write for 512-byte requests, and other block sizes are
+    rejected with a report instead of misread.
+
+## Input, display and desktop
+
+19. **PS/2 keyboard and mouse — done.** Polled 8042 input with scan-set
+    translation, wheel and buttons (`kernel/input.c`).
+20. **Touch — done.** Absolute pointer reports are consumed as touch/tap/long
+    press events (`kernel/input.c`).
+21. **Framebuffer desktop — done.** A compositor with windows, terminal,
+    editor, browser, files, settings and taskbar (`kernel/desktop.c`,
+    `kernel/gfx.c`); measured repaint and dirty-rectangle costs are in
+    `docs/DESKTOP.md`.
+22. **Text-console fallback — done.** Without a framebuffer the shell runs on
+    the serial/text console and the boot line says so.
+
+## Processes, filesystems and shell
+
+23. **Process isolation — done.** Per-process page tables, a 16-slot
+    scheduler, fork/wait4, per-process FS/GS bases and FPU/SIMD context
+    switching (`kernel/proc.c`, `kernel/syscall.c`).
+24. **Four binary personalities — done.** Static Linux ELF64, Windows PE32+,
+    Mach-O 64 and Android DEX run or are refused with a specific error
+    (`kernel/elf.c`, `pe.c`, `macho.c`, `dex.c`, `win32.c`); other formats are
+    inspected by `file`/`compat` and never faked.
+25. **Native shell — done.** `conch` has quoting, variables, globbing,
+    pipelines, redirection, `&&`/`||`/`;` lists, history, tab completion and
+    55+ builtins (`kernel/shell.c`).
+26. **ramfs and initrd — done.** A writable ramfs unpacked from the initrd,
+    with create/read/write/rename/unlink and mode preservation
+    (`kernel/fs.c`, `kernel/subsys.c`).
+27. **Application registry — done.** `app install` accepts a manifest and
+    payload under `/apps`; the desktop launcher and `run` execute the runnable
+    formats (`kernel/apps.c`).
+
+## Network and system services
+
+28. **IPv4 stack — done.** e1000 and RTL8139 polling, Ethernet/ARP/IPv4/
+    ICMP/UDP/TCP, DHCP, ping, outbound HTTP and the Linux socket ABI
+    (`kernel/net.c`, `kernel/net_sock.c`, `kernel/net_http.c`).
+29. **IPv6 — partial.** Address parsing/formatting, link-local generation,
+    ICMPv6 echo, NS/NA, router solicitation/advertisements/SLAAC, global
+    addresses and UDP6 (`kernel/net6.c`); `make test-net` sends RS and gets a
+    real RA/global address from QEMU's user-network IPv6 router, and the
+    self-test also drives ND, echo and UDP6 against a synthetic external L2
+    peer. A real LAN/Internet upstream, DHCPv6 and TCP6 are not exercised.
+30. **WiFi frames and PCI test radio — partial.** Real 802.11 management/
+    data frames (`kernel/wifi80211.c`) over QEMU `ivshmem-plain`
+    (`kernel/wifi_pci.c`, `tools/wifi-peer.py`) plus a deterministic fallback
+    (`kernel/wifi.c`). It is a PCI test transport, not a hardware Wi-Fi
+    driver: there is no 802.11 hardware, WPA2 handshake or IP-over-WiFi path.
+31. **Kernel threads and blocking services — done.** Cooperative kernel
+    threads with two stacks and join (`kernel/kthread.c`), used by blocking
+    network operations; a blocking connect does not service inbound HTTP
+    (`net_connecting`).
+
+## What is deliberately not on the list
+
+SMP scheduling, a real WiFi radio driver, physical UEFI/Secure Boot and USB
+boot, USB storage, audio and an installer are not claimed as complete. They are the next
+sections to add on top of the baseline in `docs/BASELINE.md`; the boot line and
+`baseline` command report their absence rather than hiding it.
