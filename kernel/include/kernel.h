@@ -12,7 +12,7 @@ typedef long off_t;
 
 #define SPIRAL_NAME    "Spiral OS"
 #define SPIRAL_SYSNAME "Spiral"
-#define SPIRAL_VERSION "1.0.next"
+#define SPIRAL_VERSION "1.0.4"
 #define SPIRAL_ARCH    "x86_64"
 
 #define PAGE_SIZE 4096ULL

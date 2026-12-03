@@ -1,8 +1,8 @@
 ## Spiral OS 1.0.3 highlights
 
-> Historical: this describes 1.0.3. The 1.0.next snapshot adds the 802.11
+> Historical: this describes 1.0.3. The 1.0.4 release adds the 802.11
 > frame codec, the ivshmem PCI test radio and IPv6 router-advertisement/SLAAC
-> tests described in [RELEASE-1.0.next.md](RELEASE-1.0.next.md).
+> tests described in [RELEASE-1.0.4.md](RELEASE-1.0.4.md).
 
 This is a **partial** landing of the requested networking/threading work, not
 the full 1.1.0 feature set.  It is versioned as 1.0.3 because the WiFi item is

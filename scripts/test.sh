@@ -16,6 +16,9 @@ if ! make BUILD="$BUILD_DIR" CFLAGS_EXTRA='-DSPIRAL_SELFTEST -DSPIRAL_TEST_EXIT'
     exit 1
 fi
 
+# --check-kvm boots a two-instruction stub rather than only creating a VM:
+# an openable /dev/kvm is not enough, because a nested Intel VMX host can
+# accept the VM and then refuse the guest entry itself.
 machine=${SPIRAL_MACHINE:-auto}
 if [ "$machine" = auto ]; then
     if [ -r /dev/kvm ] && [ -w /dev/kvm ] && make vmm >/dev/null 2>&1 &&

@@ -1,4 +1,4 @@
-# Spiral OS 1.0.next
+# Spiral OS 1.0.4
 
 This release makes Spiral independent of QEMU as a platform assumption **and**
 as the default test machine. The repository now ships `spiral-vm`, a
@@ -11,12 +11,14 @@ exercises the hardware path end to end. The kernel boots from any
 Multiboot 1 or 2 loader, discovers the machine through ACPI and PCI, and
 reports what is missing instead of assuming a QEMU device.
 
-This is the next 1.0.x snapshot, not 1.1.0: the WiFi item now has real 802.11
+This is the 1.0.4 release, the next patch after 1.0.3, not 1.1.0: the WiFi item
+now has real 802.11
 frame parsing/building and a PCI ivshmem frame transport, but it is still a
 test radio with no hardware Wi-Fi driver; IPv6 has link-local/global SLAAC,
 QEMU's user-network IPv6 router and a synthetic external-peer test, but no real
-LAN/Internet upstream, DHCPv6 or TCP6. The release name is 1.0.next; this
-is the numeric 1.0.4 snapshot (the next patch after 1.0.3).
+LAN/Internet upstream, DHCPv6 or TCP6. `make test` also probes the host KVM by
+booting a stub guest and falls back to QEMU when the host cannot enter a
+guest at all, which is what a nested Intel VMX runner does.
 
 ## Hardware baseline
 

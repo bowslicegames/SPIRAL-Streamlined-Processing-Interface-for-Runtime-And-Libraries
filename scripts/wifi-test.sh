@@ -39,6 +39,8 @@ if ! grep -q 'wifi-peer: ready' "$PEERLOG"; then
     exit 1
 fi
 
+# --check-kvm boots a stub guest, so a host that cannot enter a guest at all
+# (nested Intel VMX) falls back to QEMU here as well.
 machine=${SPIRAL_MACHINE:-auto}
 if [ "$machine" = auto ]; then
     if [ -r /dev/kvm ] && [ -w /dev/kvm ] && make vmm >/dev/null 2>&1 &&

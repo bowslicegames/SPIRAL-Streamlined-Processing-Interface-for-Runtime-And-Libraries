@@ -53,13 +53,14 @@ jobs:
         run: |
           # GitHub's hosted runners can expose /dev/kvm but not always with the
           # runner user's group; 0666 is the documented KVM-in-CI setup.  If the
-          # host has no nested virtualization, scripts/test.sh falls back to
-          # QEMU's isa-debug-exit so the release can still be tested.
+          # host has no nested virtualization, or refuses the guest entry
+          # (nested Intel VMX), scripts/test.sh falls back to QEMU's
+          # isa-debug-exit so the release can still be tested.
           if [ -e /dev/kvm ]; then
             sudo chmod 666 /dev/kvm || true
           fi
           if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            echo "KVM available: make test uses spiral-vm"
+            echo "KVM available: make test uses spiral-vm when its entry probe passes"
           else
             echo "::warning::/dev/kvm is unavailable; make test falls back to QEMU"
           fi

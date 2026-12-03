@@ -273,7 +273,7 @@ static void usage(FILE *out) {
         "  --disk FILE           attach the same disk\n"
         "  --timeout SEC         stop an idle guest (0 disables, default 0)\n"
         "  --usb-keys             type \"usb\\n\" on the xHCI HID keyboard\n"
-        "  --check-kvm           exit 0 only if /dev/kvm can create a VM\n"
+        "  --check-kvm           exit 0 only if a guest can actually boot\n"
         "  Ctrl-A X              quit the host console\n"
         "  --help                this text\n");
 }
@@ -1404,7 +1404,7 @@ static void ata_identify(void) {
         id[10 + i] = (uint16_t)(((uint8_t)serial[i * 2] << 8) |
                                 (uint8_t)serial[i * 2 + 1]);
     }
-    const char firmware[] = "1.0.next";
+    const char firmware[] = "1.0.4";
     for (int i = 0; i < 4; i++)
         id[23 + i] = (uint16_t)(((uint8_t)firmware[i * 2] << 8) |
                                 (uint8_t)firmware[i * 2 + 1]);
@@ -1753,9 +1753,98 @@ static void io_out(uint16_t port, uint32_t value) {
 
 /* ---------------------------------------------------------------- KVM setup */
 
+/* The page reserved with KVM_SET_TSS_ADDR; the guest's TR points into it. */
+#define KVM_TSS_PAGE    0xFFFBD000UL
+
 static void kvm_ioctl(int fd, unsigned long req, void *arg, const char *what) {
     if (ioctl(fd, req, arg) < 0)
         die("%s: %s", what, strerror(errno));
+}
+
+/* Program the state a Multiboot loader hands a kernel: 32-bit protected mode
+ * with paging off, the boot magic in EAX and the information pointer in EBX.
+ * --check-kvm goes through this same function, so it enters exactly the state
+ * a real boot enters.  Returns -1 with errno set on failure. */
+static int program_entry_state(int kfd, int vcpu, uint32_t entry,
+                               uint32_t mb2_addr) {
+    /* Use the host CPU's supported CPUID, so long mode, NX, APIC and FXSAVE
+     * are exactly the features the host offers. */
+    {
+        size_t size = sizeof(struct kvm_cpuid2) +
+                      256 * sizeof(struct kvm_cpuid_entry2);
+        struct kvm_cpuid2 *cpuid = xmalloc(size);
+        int rc;
+        cpuid->nent = 256;
+        rc = ioctl(kfd, KVM_GET_SUPPORTED_CPUID, cpuid);
+        if (rc == 0) rc = ioctl(vcpu, KVM_SET_CPUID2, cpuid);
+        free(cpuid);
+        if (rc < 0) return -1;
+    }
+
+    struct kvm_sregs sregs;
+    memset(&sregs, 0, sizeof sregs);
+    if (ioctl(vcpu, KVM_GET_SREGS, &sregs) < 0) return -1;
+
+    struct kvm_segment code;
+    memset(&code, 0, sizeof code);
+    code.base = 0;
+    code.limit = 0xFFFFFFFF;
+    code.selector = 0x08;
+    code.type = 11;                 /* execute/read, accessed */
+    code.present = 1;
+    code.dpl = 0;
+    code.db = 1;
+    code.s = 1;
+    code.l = 0;
+    code.g = 1;
+
+    struct kvm_segment data;
+    memset(&data, 0, sizeof data);
+    data.base = 0;
+    data.limit = 0xFFFFFFFF;
+    data.selector = 0x10;
+    data.type = 3;                  /* read/write, accessed */
+    data.present = 1;
+    data.dpl = 0;
+    data.db = 1;
+    data.s = 1;
+    data.l = 0;
+    data.g = 1;
+
+    /* A busy 32-bit TSS, the way firmware and QEMU leave TR.  A protected-mode
+     * guest with an unusable TR is rejected by Intel's VM-entry checks even
+     * though AMD SVM accepts it. */
+    struct kvm_segment tss;
+    memset(&tss, 0, sizeof tss);
+    tss.base = KVM_TSS_PAGE;
+    tss.limit = 0x67;               /* 32-bit TSS, no I/O permission bitmap */
+    tss.selector = 0x28;
+    tss.type = 11;                  /* busy 32-bit TSS */
+    tss.present = 1;
+    tss.dpl = 0;
+    tss.db = 0;
+    tss.s = 0;
+    tss.g = 0;
+
+    sregs.cs = code;
+    sregs.ss = sregs.ds = sregs.es = sregs.fs = sregs.gs = data;
+    sregs.tr = tss;
+    sregs.ldt.unusable = 1;
+    sregs.cr0 = 0x11;                /* PE + ET: protected mode, paging off */
+    sregs.cr3 = 0;
+    sregs.cr4 = 0;
+    sregs.efer = 0;
+    if (ioctl(vcpu, KVM_SET_SREGS, &sregs) < 0) return -1;
+
+    struct kvm_regs regs;
+    memset(&regs, 0, sizeof regs);
+    regs.rip = entry;
+    regs.rflags = 0x02;              /* reserved bit 1, interrupts off */
+    regs.rax = 0x36D76289;           /* Multiboot 2 boot magic */
+    regs.rbx = mb2_addr;
+    regs.rsp = 0;
+    if (ioctl(vcpu, KVM_SET_REGS, &regs) < 0) return -1;
+    return 0;
 }
 
 static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
@@ -1789,8 +1878,8 @@ static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
     kvm_ioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &region,
               "KVM_SET_USER_MEMORY_REGION (framebuffer)");
 
-    unsigned long tss = 0xFFFBD000UL;
-    kvm_ioctl(vm_fd, KVM_SET_TSS_ADDR, (void *)tss, "KVM_SET_TSS_ADDR");
+    kvm_ioctl(vm_fd, KVM_SET_TSS_ADDR, (void *)KVM_TSS_PAGE,
+              "KVM_SET_TSS_ADDR");
     kvm_ioctl(vm_fd, KVM_CREATE_IRQCHIP, NULL, "KVM_CREATE_IRQCHIP");
 #ifdef KVM_CREATE_PIT2
     {
@@ -1810,66 +1899,8 @@ static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
                vcpu_fd, 0);
     if (run == MAP_FAILED) die("cannot map the KVM run page: %s", strerror(errno));
 
-    /* Use the host CPU's supported CPUID, so long mode, NX, APIC and FXSAVE
-     * are exactly the features the host offers. */
-    size_t cpuid_size = sizeof(struct kvm_cpuid2) +
-                        256 * sizeof(struct kvm_cpuid_entry2);
-    struct kvm_cpuid2 *cpuid = xmalloc(cpuid_size);
-    cpuid->nent = 256;
-    if (ioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, cpuid) < 0)
-        die("KVM_GET_SUPPORTED_CPUID: %s", strerror(errno));
-    if (ioctl(vcpu_fd, KVM_SET_CPUID2, cpuid) < 0)
-        die("KVM_SET_CPUID2: %s", strerror(errno));
-    free(cpuid);
-
-    struct kvm_sregs sregs;
-    memset(&sregs, 0, sizeof sregs);
-    kvm_ioctl(vcpu_fd, KVM_GET_SREGS, &sregs, "KVM_GET_SREGS");
-
-    struct kvm_segment code;
-    memset(&code, 0, sizeof code);
-    code.base = 0;
-    code.limit = 0xFFFFFFFF;
-    code.selector = 0x08;
-    code.type = 11;                 /* execute/read, accessed */
-    code.present = 1;
-    code.dpl = 0;
-    code.db = 1;
-    code.s = 1;
-    code.l = 0;
-    code.g = 1;
-
-    struct kvm_segment data;
-    memset(&data, 0, sizeof data);
-    data.base = 0;
-    data.limit = 0xFFFFFFFF;
-    data.selector = 0x10;
-    data.type = 3;                  /* read/write, accessed */
-    data.present = 1;
-    data.dpl = 0;
-    data.db = 1;
-    data.s = 1;
-    data.l = 0;
-    data.g = 1;
-
-    sregs.cs = code;
-    sregs.ss = sregs.ds = sregs.es = sregs.fs = sregs.gs = data;
-    sregs.tr.unusable = 1;
-    sregs.ldt.unusable = 1;
-    sregs.cr0 = 0x11;                /* PE + ET: protected mode, paging off */
-    sregs.cr3 = 0;
-    sregs.cr4 = 0;
-    sregs.efer = 0;
-    kvm_ioctl(vcpu_fd, KVM_SET_SREGS, &sregs, "KVM_SET_SREGS");
-
-    struct kvm_regs regs;
-    memset(&regs, 0, sizeof regs);
-    regs.rip = entry;
-    regs.rflags = 0x02;              /* reserved bit 1, interrupts off */
-    regs.rax = 0x36D76289;           /* Multiboot 2 boot magic */
-    regs.rbx = mb2_addr;
-    regs.rsp = 0;
-    kvm_ioctl(vcpu_fd, KVM_SET_REGS, &regs, "KVM_SET_REGS");
+    if (program_entry_state(kvm_fd, vcpu_fd, entry, mb2_addr) < 0)
+        die("cannot program the guest entry state: %s", strerror(errno));
 }
 
 /* ----------------------------------------------------------------- ivshmem */
@@ -1970,23 +2001,65 @@ static uint64_t now_ms(void) {
     return (uint64_t)tv.tv_sec * 1000 + (uint64_t)tv.tv_usec / 1000;
 }
 
-/* A capability probe, not a permission probe: /dev/kvm can be openable while
- * the host has no nested virtualization, in which case KVM_CREATE_VM fails. */
+/* A capability probe, not a permission probe.  An openable /dev/kvm and a
+ * successful KVM_CREATE_VM are not enough: a host without nested
+ * virtualization fails KVM_CREATE_VM, and a nested Intel VMX host can accept
+ * the VM and then refuse the guest entry itself with KVM_EXIT_FAIL_ENTRY
+ * ("VM-entry failure due to invalid guest state").  Boot a two-instruction
+ * stub through the real entry path and require it to exit through the test
+ * port; callers fall back to QEMU when that does not work. */
 static int kvm_check(void) {
-    int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
-    if (fd < 0) return 1;
-    if (ioctl(fd, KVM_GET_API_VERSION, 0) != KVM_API_VERSION) {
-        close(fd);
-        return 1;
-    }
-    int vm = ioctl(fd, KVM_CREATE_VM, 0);
-    if (vm < 0) {
-        close(fd);
-        return 1;
-    }
-    close(vm);
-    close(fd);
-    return 0;
+    enum { PROBE_ADDR = 0x8000, PROBE_RAM = 1u << 20 };
+    static const uint8_t stub[] = {
+        0xB0, 0x01,             /* mov $1, %al                */
+        0xE6, TEST_EXIT_PORT,   /* out %al, test-exit port    */
+        0xF4,                   /* hlt                        */
+    };
+    int kfd = -1, vm = -1, vcpu = -1, run_size = 0, result = 1;
+    void *mem = MAP_FAILED, *runp = MAP_FAILED;
+
+    kfd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    if (kfd < 0) return 1;
+    if (ioctl(kfd, KVM_GET_API_VERSION, 0) != KVM_API_VERSION) goto done;
+    vm = ioctl(kfd, KVM_CREATE_VM, 0);
+    if (vm < 0) goto done;
+
+    mem = mmap(NULL, PROBE_RAM, PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) goto done;
+    memset(mem, 0, PROBE_RAM);
+    memcpy((uint8_t *)mem + PROBE_ADDR, stub, sizeof stub);
+
+    struct kvm_userspace_memory_region region;
+    memset(&region, 0, sizeof region);
+    region.slot = 0;
+    region.guest_phys_addr = 0;
+    region.memory_size = PROBE_RAM;
+    region.userspace_addr = (uint64_t)(uintptr_t)mem;
+    if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) < 0) goto done;
+
+    vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
+    if (vcpu < 0) goto done;
+    run_size = ioctl(kfd, KVM_GET_VCPU_MMAP_SIZE, 0);
+    if (run_size < (int)sizeof(struct kvm_run)) goto done;
+    runp = mmap(NULL, (size_t)run_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                vcpu, 0);
+    if (runp == MAP_FAILED) goto done;
+
+    if (program_entry_state(kfd, vcpu, PROBE_ADDR, MB2_ADDR) < 0) goto done;
+    if (ioctl(vcpu, KVM_RUN, 0) < 0) goto done;
+    if (((struct kvm_run *)runp)->exit_reason == KVM_EXIT_IO &&
+        ((struct kvm_run *)runp)->io.port == TEST_EXIT_PORT &&
+        ((struct kvm_run *)runp)->io.direction == KVM_EXIT_IO_OUT)
+        result = 0;
+
+done:
+    if (runp != MAP_FAILED) munmap(runp, (size_t)run_size);
+    if (mem != MAP_FAILED) munmap(mem, PROBE_RAM);
+    if (vcpu >= 0) close(vcpu);
+    if (vm >= 0) close(vm);
+    close(kfd);
+    return result;
 }
 
 static void run_guest(void) {
@@ -2042,11 +2115,20 @@ static void run_guest(void) {
             fprintf(stderr, "spiral-vm: guest shutdown (triple fault)\n");
             exit_code = 1;
             return;
-        case KVM_EXIT_FAIL_ENTRY:
-            fprintf(stderr, "spiral-vm: vCPU entry failed (0x%llx)\n",
-                    (unsigned long long)run->fail_entry.hardware_entry_failure_reason);
+        case KVM_EXIT_FAIL_ENTRY: {
+            unsigned long long reason =
+                (unsigned long long)run->fail_entry.hardware_entry_failure_reason;
+            fprintf(stderr, "spiral-vm: vCPU entry failed (0x%llx)", reason);
+            /* Bit 31 marks a VM-entry failure; the low bits are the exit
+             * reason, and 0x21 is "invalid guest state". */
+            if ((reason & 0x80000000ULL) && (reason & 0xFFFFu) == 0x21)
+                fprintf(stderr, ": the host rejected the guest's initial CPU "
+                                "state (nested Intel VMX checks more than AMD SVM)");
+            fprintf(stderr, "\nspiral-vm: this host cannot enter a guest; run "
+                            "the self-tests with SPIRAL_MACHINE=qemu\n");
             exit_code = 1;
             return;
+        }
         case KVM_EXIT_INTERNAL_ERROR:
             fprintf(stderr, "spiral-vm: KVM internal error 0x%x\n",
                     run->internal.suberror);
