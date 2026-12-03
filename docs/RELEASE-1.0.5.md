@@ -15,6 +15,12 @@ segment, so NX never applied to the kernel itself. Now:
 - `paging_protect_kernel()` splits the bootstrap 2 MiB identity pages over
   the kernel window into 4 KiB pages and sets text R-X, rodata R+NX and
   data/bss RW+NX, `CR0.WP` stays 1 so even ring 0 cannot write text.
+- `paging_protect_kernel()` builds and fills each 4 KiB table while the
+  2 MiB mapping it replaces is still installed, then swaps the page-directory
+  entry and flushes that page, so no CPU can ever walk a half-built table
+  (the first version zeroed the table into place and flushed at the end). It
+  now returns a status; if a split cannot be allocated, boot prints
+  `[warn] W^X: kernel page split incomplete` instead of `[ ok ]`.
 - the boot line prints the resulting permissions and the self-test reads
   them back from the real page tables (`paging_query`).
 - this immediately exposed a real bug: `kernel/isr.S` had been assembled
@@ -31,7 +37,9 @@ segment, so NX never applied to the kernel itself. Now:
 ## Address spaces and resource ownership
 
 - `munmap` (syscall 11) now releases the mapped frames instead of being a
-  no-op, and refuses addresses outside the user window exactly like `mmap`.
+  no-op.  Addresses outside the user window are refused with `-EINVAL`, and
+  pages the kernel owns are left alone: only this process's own mappings are
+  released.
 - reaping a child used to `memset` its slot without touching its address
   space, so every `fork`/`exit`/`wait4` leaked its page tables and pages.
   The slot now destroys its address space and the self-test measures the
@@ -65,14 +73,16 @@ segment, so NX never applied to the kernel itself. Now:
 
 ## Tests and hardware
 
-`make test` now runs 67 in-kernel checks (from 61): kernel page
+`make test` now runs 68 in-kernel checks (from 61): kernel page
 permissions, SMEP, entropy quality, `munmap` frames, address-space
-reclamation and kernel-thread slot reuse were added, plus a native
-`user/fsio.c` program that exercises descriptor offsets, `O_APPEND`,
-`munmap`, `getrandom` and `access` through the Linux ABI.
+reclamation, kernel-thread slot reuse and `sched_yield` were added, plus
+a native `user/fsio.c` program that exercises descriptor offsets,
+`O_APPEND`, `munmap`, `getrandom` and `access` through the Linux ABI, and
+`user/yielddemo.c`, which forks, yields in the child and checks the POSIX
+status the parent reaps.
 
 ```
-SELFTEST: PASS 67/67
+SELFTEST: PASS 68/68
 selftest: PASS
 ```
 

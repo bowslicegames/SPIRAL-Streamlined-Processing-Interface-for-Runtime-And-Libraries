@@ -288,7 +288,7 @@ link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
 frames, USB HID translation/enumeration (report delivery when scripted
 input is present), and a final heap consistency check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs
 spiral-vm with its test-exit port and `--usb-keys`, and checks for
-`SELFTEST: PASS 67/67`.
+`SELFTEST: PASS 68/68`.
 
 ## 10. Display, input and restartable sections
 

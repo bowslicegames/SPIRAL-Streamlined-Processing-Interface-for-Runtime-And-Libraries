@@ -33,7 +33,7 @@
 void  paging_init(void);
 /* Split the kernel's 2 MiB identity pages and apply the linker's permission
  * classes: text R-X, rodata R+NX, data/bss R+NX.  Called once during boot. */
-void  paging_protect_kernel(void);
+bool  paging_protect_kernel(void);
 /* Flags of the page-table entry that maps va, or 0 when va is unmapped. */
 uint64_t paging_query(uint64_t va);
 /* Map [phys, phys+bytes) in the window and return a virtual pointer to phys.

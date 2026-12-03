@@ -332,6 +332,10 @@ int selftest_run(bool verbose) {
     check(kthread_selftest(), "kernel threads", "two stacks yield, run and join");
     check(kthread_reuse_selftest(), "kernel threads: slot reuse",
           "3x KTHREAD_MAX sequential create/join");
+
+    st = capture("run /bin/yielddemo", out, sizeof out);
+    check(st == 0 && has(out, "YIELD OK"), "sched_yield",
+          "another process runs, the caller resumes with 0");
     check(net6_selftest(), "IPv6 stack",
           "loopback, RS/RA/SLAAC, external ND/echo and UDP6");
     bool wifi_ok = wifi_selftest();

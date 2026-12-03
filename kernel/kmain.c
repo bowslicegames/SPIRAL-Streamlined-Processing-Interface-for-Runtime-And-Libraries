@@ -47,7 +47,7 @@ void kmain(uint32_t magic, uint32_t mbi) {
     mm_init();
     /* The bootstrap map is RWX; the kernel enforces its own W^X before any
      * driver allocates memory or maps a device. */
-    paging_protect_kernel();
+    bool wx_ok = paging_protect_kernel();
     /* CPU, ACPI, PCI and the disks are discovered before any section owns
      * them, so the store and the desktop see the same hardware. */
     platform_init();
@@ -61,8 +61,11 @@ void kmain(uint32_t magic, uint32_t mbi) {
 
     kprintf("\033[32m[ ok ]\033[0m %s -> long mode, paging, NX, 4-level tables\n",
             bootinfo_name());
-    kprintf("\033[32m[ ok ]\033[0m W^X: text R-X, rodata R+NX, data R+NX%s\n",
-            arch_smep_enabled() ? ", CR4.SMEP on" : " (SMEP not offered)");
+    if (wx_ok)
+        kprintf("\033[32m[ ok ]\033[0m W^X: text R-X, rodata R+NX, data R+NX%s\n",
+                arch_smep_enabled() ? ", CR4.SMEP on" : " (SMEP not offered)");
+    else
+        kprintf("\033[1;33m[warn]\033[0m W^X: kernel page split incomplete, some 2 MiB pages stay RWX\n");
     kprintf("\033[32m[ ok ]\033[0m randomness: %s\n", arch_random_source());
     kprintf("\033[32m[ ok ]\033[0m gdt + tss, idt 256 vectors, pic, pit %lu Hz\n", arch_ticks_hz());
     kprintf("\033[32m[ ok ]\033[0m cpu: %s\n", cpu_brand());

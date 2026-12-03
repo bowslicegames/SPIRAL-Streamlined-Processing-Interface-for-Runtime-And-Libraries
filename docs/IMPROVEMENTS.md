@@ -110,7 +110,8 @@ already in the baseline.
 23. **Process isolation — done.** Per-process page tables, a 16-slot
     scheduler, fork/wait4, per-process FS/GS bases and FPU/SIMD context
     switching (`kernel/proc.c`, `kernel/syscall.c`). A child still costs no
-    frames at fork and only writes trigger COW-style eager copies; tables and
+    frames at fork, because `user_space_clone()` copies every mapped page into
+    a fresh frame eagerly (no COW yet); tables and
     pages are returned by `munmap`, by reaping a child and by teardown, and the
     self-test measures that the frame count comes back (a memset'd slot used to
     leak every fork/exit pair). `fork` preserves the callee-saved registers

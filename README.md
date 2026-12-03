@@ -215,7 +215,7 @@ heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 67/67 checks in 110-155 ms of boot (including the kernel's own
+and reports 68/68 checks in 110-155 ms of boot (including the kernel's own
 W^X page permissions, SMEP, entropy quality and address-space reclamation), and
 `make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
 outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot.
@@ -276,7 +276,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 67/67
+SELFTEST: PASS 68/68
 selftest: PASS
 ```
 

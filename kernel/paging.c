@@ -42,6 +42,10 @@ void paging_flush(void) {
     __asm__ volatile("mov %0, %%cr3" ::"r"(cr3) : "memory");
 }
 
+static void invlpg(uint64_t va) {
+    __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory");
+}
+
 void paging_init(void) {
     memset(maps, 0, sizeof maps);
     map_count = 0;
@@ -90,12 +94,12 @@ static bool kernel_page_flags(uint64_t pa, uint64_t *out) {
     return true;
 }
 
-void paging_protect_kernel(void) {
+bool paging_protect_kernel(void) {
     uint64_t *pml4 = pml4_current();
-    if (!pml4) return;
-    if (!(pml4[0] & PTE_PRESENT)) return;
+    if (!pml4) return false;
+    if (!(pml4[0] & PTE_PRESENT)) return false;
     uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4[0] & PTE_ADDR_MASK);
-    if (!(pdpt[0] & PTE_PRESENT) || (pdpt[0] & PTE_HUGE)) return;
+    if (!(pdpt[0] & PTE_PRESENT) || (pdpt[0] & PTE_HUGE)) return false;
     uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[0] & PTE_ADDR_MASK);
 
     uint64_t kstart = ALIGN_DOWN((uint64_t)(uintptr_t)_kernel_text_start, 0x200000ULL);
@@ -103,23 +107,24 @@ void paging_protect_kernel(void) {
 
     /* 4 KiB pages across the whole image: text, rodata and data share the
      * first 2 MiB page, so only a finer split can give them different
-     * permissions. */
-    for (uint64_t base = kstart; base < kend; base += 0x200000ULL) {
+     * permissions.  Each table is built and filled while the 2 MiB entry it
+     * replaces is still installed: a CPU that walks the old entry sees valid
+     * memory, and by the time the new table is reachable it is complete.
+     * Installing a zeroed table first could be walked after a TLB eviction
+     * and triple-fault the machine. */
+    uint64_t bases[32];
+    uint64_t *tables[32];
+    size_t nt = 0;
+    bool ok = true;
+
+    for (uint64_t base = kstart; base < kend && nt < 32; base += 0x200000ULL) {
         size_t i2 = (base >> 21) & 0x1FF;
-        uint64_t *pt = NULL;
-        if (pd[i2] & PTE_HUGE) {
-            pt = page_alloc();
-            if (!pt) {
-                /* Out of frames: leave the 2 MiB mapping alone rather than
-                 * removing access to the running kernel.  The caller reports
-                 * the reduced protection. */
-                continue;
-            }
-            memset(pt, 0, PAGE_SIZE);
-            pd[i2] = (uint64_t)(uintptr_t)pt | PTE_PRESENT | PTE_WRITE;
-        } else if (pd[i2] & PTE_PRESENT) {
-            pt = (uint64_t *)(uintptr_t)(pd[i2] & PTE_ADDR_MASK);
-        } else {
+        if (!(pd[i2] & PTE_HUGE)) continue;   /* already split or absent */
+        uint64_t *pt = page_alloc();
+        if (!pt) {
+            /* Out of frames: leave the 2 MiB mapping alone rather than
+             * removing access to the running kernel, and report it. */
+            ok = false;
             continue;
         }
         for (int i = 0; i < 512; i++) {
@@ -129,6 +134,17 @@ void paging_protect_kernel(void) {
             kernel_page_flags(pa, &f);
             pt[i] = f | (pa & PTE_ADDR_MASK);
         }
+        bases[nt] = base;
+        tables[nt] = pt;
+        nt++;
+    }
+    for (size_t t = 0; t < nt; t++) {
+        size_t i2 = (bases[t] >> 21) & 0x1FF;
+        pd[i2] = (uint64_t)(uintptr_t)tables[t] | PTE_PRESENT | PTE_WRITE;
+        /* Drop every stale 2 MiB translation for this page now: until the
+         * flush an old TLB entry would still bypass the new permissions. */
+        for (int i = 0; i < 512; i++)
+            invlpg(bases[t] + (uint64_t)i * PAGE_SIZE);
     }
 
     /* Everything else the bootstrap identity map still covers is data: the
@@ -140,6 +156,7 @@ void paging_protect_kernel(void) {
         pd[i2] |= PTE_NX;
     }
     paging_flush();
+    return ok;
 }
 
 static bool protect_range(uint64_t phys, uint64_t virt, uint64_t pages) {
