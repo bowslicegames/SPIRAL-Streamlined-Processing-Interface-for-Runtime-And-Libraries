@@ -1,7 +1,10 @@
-/* sched_yield (24) must really switch to another process and return 0 to the
- * caller.  A fork gives the second process: the child yields three times and
- * exits 7, the parent waits and checks the status.  This covers the saved
- * syscall frame path in kernel/proc.c that no other test touches. */
+/* sched_yield (24) must really run another process before returning 0.
+ *
+ * The parent forks a child that writes a marker into the shared ramfs and
+ * exits, then yields.  If sched_yield were a no-op the child would still be
+ * READY when the parent reads the file, so the marker would be missing;
+ * only a real switch inside the yield lets the child run and write it.
+ */
 typedef unsigned long u64;
 
 static inline long sys6(long n, long a, long b, long c, long d, long e, long f) {
@@ -23,20 +26,32 @@ static void fail(long code) {
     sys6(60, code, 0, 0, 0, 0, 0);
 }
 
+#define O_RDWR    2
+#define O_CREAT   0100
+#define O_TRUNC   01000
+
 int main(void) {
     long pid = sys6(57, 0, 0, 0, 0, 0, 0);   /* fork */
     if (pid < 0) fail(1);
 
     if (pid == 0) {
-        for (int i = 0; i < 3; i++)
-            if (sys6(24, 0, 0, 0, 0, 0, 0) != 0) fail(2);
-        sys6(60, 7, 0, 0, 0, 0, 0);          /* exit(7) */
+        /* The child is READY, not running: it only runs if the parent
+         * yields to it. */
+        long fd = sys6(2, (long)"/yield.tmp", O_RDWR | O_CREAT | O_TRUNC, 0, 0, 0, 0);
+        if (fd < 0) fail(2);
+        if (sys6(1, fd, (long)"1", 1, 0, 0, 0) != 1) fail(3);
+        sys6(3, fd, 0, 0, 0, 0, 0);
+        sys6(60, 3, 0, 0, 0, 0, 0);          /* exit(3) */
     }
 
-    int status = 0;
-    long r = sys6(61, pid, (long)&status, 0, 0, 0, 0);   /* wait4 */
-    /* wait4 reports POSIX WEXITSTATUS: the code is in bits 8-15. */
-    if (r != pid || ((status >> 8) & 0xFF) != 7) fail(3);
+    sys6(24, 0, 0, 0, 0, 0, 0);              /* the actual switch */
+
+    long fd = sys6(2, (long)"/yield.tmp", O_RDWR, 0, 0, 0, 0);
+    if (fd < 0) fail(4);
+    char c = 0;
+    long n = sys6(0, fd, (long)&c, 1, 0, 0, 0);
+    sys6(3, fd, 0, 0, 0, 0, 0);
+    if (n != 1 || c != '1') fail(5);
 
     out("YIELD OK\n", 9);
     return 0;

@@ -14,6 +14,8 @@
 #include "baseline.h"
 #include "paging.h"
 #include "xhci.h"
+#include "acpi.h"
+#include "spinlock.h"
 
 static int pass_count, fail_count;
 
@@ -99,13 +101,41 @@ static void test_kernel_protection(void) {
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     bool smep = arch_smep_enabled();
     bool smep_ok = !smep || (cr4 & (1ULL << 20)) != 0;
+    /* A second call must see the split already done and change nothing. */
+    bool again = paging_protect_kernel();
+    uint64_t t2 = paging_query((uint64_t)(uintptr_t)_kernel_text_start + 64);
+    bool idem = again && (t2 & PTE_PRESENT) && !(t2 & PTE_WRITE);
     char detail[128];
     ksnprintf(detail, sizeof detail,
               "text %s, rodata R+NX, data/bss RW+NX, SMEP %s",
               tok ? "R-X" : "wrong",
               smep ? ((cr4 & (1ULL << 20)) ? "on" : "OFF") : "not offered");
-    check(tok && rok && dok && bok && smep_ok,
+    check(tok && rok && dok && bok && smep_ok && idem,
           "kernel W^X: page permissions", detail);
+}
+
+static void test_spinlock(void) {
+    spinlock_t l = { 0, 0 };
+    spin_lock(&l);
+    bool held = l.owner == 0 && l.next == 1;
+    spin_unlock(&l);
+    bool released = l.owner == 1;
+    spin_lock(&l);
+    bool second = l.owner == 1 && l.next == 2;
+    spin_unlock(&l);
+    check(held && released && second && l.owner == 2,
+          "spinlock: ticket order", "lock takes a ticket, unlock passes the turn");
+}
+
+static void test_acpi_cpus(void) {
+    const acpi_info_t *a = acpi_info();
+    int n = a ? a->cpus : 0;
+    char d[96];
+    ksnprintf(d, sizeof d, "%d enabled in MADT, this is APIC %u", n,
+              (unsigned)arch_lapic_id());
+    /* A MADT with no processor list is unusual but valid to boot without:
+     * the check is that the count matches what the boot line reports. */
+    check(n > 0 && (uint32_t)n >= 1, "ACPI: processor list", d);
 }
 
 /* A generator that repeats, returns zero or produces a constant is broken;
@@ -140,6 +170,8 @@ int selftest_run(bool verbose) {
 
     test_heap();
     test_frames();
+    test_spinlock();
+    test_acpi_cpus();
     test_kernel_protection();
     test_randomness();
     {

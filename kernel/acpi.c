@@ -150,6 +150,16 @@ static void parse_madt(const uint8_t *t, uint32_t len) {
         uint8_t type = rd8p(t, off);
         uint8_t elen = rd8p(t, off + 1);
         if (elen < 2 || off + elen > len) break;
+        if (type == 0 && elen >= 8) {
+            /* Processor Local APIC: byte 3 is the APIC id, bits 0-1 of the
+             * flags say whether the processor is usable.  Disabled entries
+             * are skipped, so the count is the one the machine offers. */
+            uint8_t id = rd8p(t, off + 3);
+            uint32_t flags = rd32p(t, off + 4);
+            if (!(flags & 1)) continue;   /* disabled processor */
+            if (ac.cpus < 16) ac.cpu_apic_id[ac.cpus] = id;
+            ac.cpus++;
+        }
         if (type == 1 && elen >= 12 && ac.ioapics < 4) {
             ac.ioapic_addr[ac.ioapics] = rd32p(t, off + 4);
             ac.ioapic_gsi[ac.ioapics] = rd32p(t, off + 8);
@@ -266,9 +276,10 @@ void acpi_summary(stream_t *out) {
                       ac.pm1a_cnt, ac.pm1b_cnt,
                       ac.reset ? "FADT register" : "not exposed");
     if (ac.madt)
-        stream_printf(out, "  apic    lapic %08x, %d IOAPIC%s, %s\n",
-                      ac.lapic_base, ac.ioapics, ac.ioapics == 1 ? "" : "s",
-                      ac.ioapics ? "routed by the PIC at boot" : "PIC only");
+        stream_printf(out, "  apic    lapic %08x, %d CPU%s, %d IOAPIC%s, %s\n",
+                      ac.lapic_base, ac.cpus, ac.cpus == 1 ? "" : "s",
+                      ac.ioapics, ac.ioapics == 1 ? "" : "s",
+                      "routed by the PIC at boot");
     if (ac.ecam)
         stream_printf(out, "  ecam    %08lx, bus %u..%u\n",
                       (unsigned long)ac.ecam_base, ac.ecam_start_bus, ac.ecam_end_bus);

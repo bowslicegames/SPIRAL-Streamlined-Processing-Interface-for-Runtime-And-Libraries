@@ -1,6 +1,7 @@
 /* Spiral kernel - x86_64 architectural setup */
 #include "kernel.h"
 #include "proc.h"
+#include "acpi.h"
 #include "platform.h"
 
 /* Symbols from isr.S */
@@ -141,6 +142,19 @@ static void cpuid_leaf(uint32_t leaf, uint32_t sub, uint32_t out[4]) {
     __asm__ volatile("cpuid"
                      : "=a"(out[0]), "=b"(out[1]), "=c"(out[2]), "=d"(out[3])
                      : "a"(leaf), "c"(sub));
+}
+
+/* CPUID leaf 1, EBX bits 24-31: the logical APIC id of the calling CPU.
+ * The MADT lists the same ids, which is what an AP trampoline needs. */
+uint32_t arch_lapic_id(void) {
+    uint32_t f[4] = { 0, 0, 0, 0 };
+    cpuid_leaf(1, 0, f);
+    return (f[1] >> 24) & 0xFF;
+}
+
+int arch_cpu_count(void) {
+    const acpi_info_t *a = acpi_info();
+    return a ? a->cpus : 0;
 }
 
 bool arch_smep_enabled(void) { return cpu_has_smep; }

@@ -179,6 +179,10 @@ void     arch_write_cr3(uint64_t value);
 uint64_t arch_user_stack_top(void);
 const char *cpu_brand(void);
 bool arch_smep_enabled(void);
+/* The logical APIC id of the CPU this code runs on (CPUID leaf 1). */
+uint32_t arch_lapic_id(void);
+/* Enabled processors the firmware reported in the MADT, 0 when unknown. */
+int arch_cpu_count(void);
 uint64_t arch_random_u64(void);
 void arch_random_bytes(void *dst, size_t n);
 const char *arch_random_source(void);

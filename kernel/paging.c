@@ -117,9 +117,10 @@ bool paging_protect_kernel(void) {
     size_t nt = 0;
     bool ok = true;
 
-    for (uint64_t base = kstart; base < kend && nt < 32; base += 0x200000ULL) {
+    for (uint64_t base = kstart; base < kend; base += 0x200000ULL) {
         size_t i2 = (base >> 21) & 0x1FF;
         if (!(pd[i2] & PTE_HUGE)) continue;   /* already split or absent */
+        if (nt >= 32) { ok = false; continue; }   /* cannot happen: 2 MiB window */
         uint64_t *pt = page_alloc();
         if (!pt) {
             /* Out of frames: leave the 2 MiB mapping alone rather than

@@ -73,16 +73,38 @@ segment, so NX never applied to the kernel itself. Now:
 
 ## Tests and hardware
 
-`make test` now runs 68 in-kernel checks (from 61): kernel page
-permissions, SMEP, entropy quality, `munmap` frames, address-space
-reclamation, kernel-thread slot reuse and `sched_yield` were added, plus
+## SMP foundation: the CPU list and a real lock
+
+This is not SMP scheduling, and the boot line says so. What it adds is the
+part AP startup needs and that the kernel was missing completely:
+
+- the MADT parser now reads the Processor Local APIC entries and keeps the
+  enabled APIC ids (`acpi_info()->cpus`, `cpu_apic_id[]`); the boot line prints
+  `smp: N CPUs in MADT, CPUID APIC id x (AP startup not implemented)` and a
+  machine without a processor list gets a `[warn]` instead of a wrong claim;
+  `arch_lapic_id()` reads the calling CPU's id from CPUID leaf 1.
+- `kernel/include/spinlock.h` is a ticket lock built from `lock xaddl` and an
+  ordered store; it guards the syscall logger's shared bitmap today and is the
+  primitive the AP trampoline and per-CPU queues will use.
+- `tools/spiral-vm.c` now emits a standard Processor Local APIC entry in its
+  MADT, so the test machine models the firmware list every real PC has.
+
+The self-test checks the processor list and the lock's ticket order; no test
+claims a second CPU runs, because none does.
+
+## Tests
+
+`make test` now runs 70 in-kernel checks (from 61): kernel page
+permissions (twice, to prove the split is idempotent), SMEP, entropy quality,
+`munmap` frames, address-space reclamation, kernel-thread slot reuse,
+`sched_yield`, the ACPI processor list and the ticket lock were added, plus
 a native `user/fsio.c` program that exercises descriptor offsets,
 `O_APPEND`, `munmap`, `getrandom` and `access` through the Linux ABI, and
-`user/yielddemo.c`, which forks, yields in the child and checks the POSIX
-status the parent reaps.
+`user/yielddemo.c`, which forks a child that writes a ramfs marker, yields to
+it and only passes if the marker appeared while the yield ran.
 
 ```
-SELFTEST: PASS 68/68
+SELFTEST: PASS 70/70
 selftest: PASS
 ```
 

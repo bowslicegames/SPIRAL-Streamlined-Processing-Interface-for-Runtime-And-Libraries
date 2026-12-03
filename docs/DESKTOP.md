@@ -404,7 +404,7 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 68/68`, including the framebuffer
+2. `make test` reports `SELFTEST: PASS 70/70`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
    count, launcher tile click and on-screen keyboard checks.
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and

@@ -1,6 +1,7 @@
 /* Spiral - Linux and Darwin syscall personalities */
 #include "proc.h"
 #include "net.h"
+#include "spinlock.h"
 
 /* ------------------------------------------------------------ fd plumbing */
 
@@ -10,17 +11,12 @@
 static inline uint16_t fd_be16(uint16_t v) { return (uint16_t)((v >> 8) | (v << 8)); }
 static bool trace_on;
 static uint64_t logged[8];
+static spinlock_t logged_lock;
 
 void syscall_set_trace(bool on) { trace_on = on; }
 bool syscall_get_trace(void) { return trace_on; }
 
-static void fd_sync(void) {
-    /* The descriptor table now lives in proc_t, so no PID switch can leak
-     * or close another process's descriptors. */
-}
-
 static int sock_fd_alloc(int sid) {
-    fd_sync();
     for (int i = 3; i < 16; i++) {
         if (!fdtab[i].used && fd_sock[i] < 0) {
             fdtab[i].used = true;
@@ -39,7 +35,6 @@ static int sock_fd_alloc(int sid) {
 
 static int sock_fd_id(int fd) {
     if (fd < 3 || fd >= 16) return -1;
-    fd_sync();
     return fd_sock[fd];
 }
 
@@ -77,7 +72,6 @@ static long put_sockaddr(uint64_t addr, uint64_t lenptr, const uint8_t ip[4],
 }
 
 static int fd_alloc(fs_node *node, int flags) {
-    fd_sync();
     for (int i = 3; i < 16; i++) {
         if (!fdtab[i].used && fd_sock[i] < 0) {
             fdtab[i].used = true;
@@ -93,7 +87,6 @@ static int fd_alloc(fs_node *node, int flags) {
 
 static fs_node *fd_lookup(int fd, uint64_t *off) {
     if (fd < 3 || fd >= 16) return NULL;
-    fd_sync();
     if (!fdtab[fd].used) return NULL;
     if (off) *off = fdtab[fd].off;
     return fdtab[fd].node;
@@ -213,8 +206,7 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return write_fd((int)a0, a1, a2);
     case 3: { /* close */
         if (a0 < 3 || a0 >= 16) return -EBADF;
-        fd_sync();
-        if (fd_sock[a0] >= 0) {
+            if (fd_sock[a0] >= 0) {
             int sid = fd_sock[a0];
             fd_sock[a0] = -1;
             fdtab[a0].used = false;
@@ -258,8 +250,7 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         if (sock_fd_id((int)a0) >= 0) return -ESPIPE;
         fs_node *f = fd_lookup((int)a0, NULL);
         if (!f) return -EBADF;
-        fd_sync();
-        int64_t off = (int64_t)a1;
+            int64_t off = (int64_t)a1;
         if (a2 == 0) fdtab[a0].off = (uint64_t)off;
         else if (a2 == 1) fdtab[a0].off += (uint64_t)off;
         else if (a2 == 2) fdtab[a0].off = f->size;
@@ -565,11 +556,16 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     default: {
         if (nr < 512) {
             uint64_t bit = 1ULL << (nr % 64);
+            bool first = false;
+            spin_lock(&logged_lock);
             if (!(logged[nr / 64] & bit)) {
                 logged[nr / 64] |= bit;
+                first = true;
+            }
+            spin_unlock(&logged_lock);
+            if (first)
                 kprintf("\033[33m[syscall]\033[0m pid %d requested unimplemented linux syscall %lu\n",
                         p->pid, nr);
-            }
         }
         return -ENOSYS;
     }

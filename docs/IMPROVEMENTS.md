@@ -160,10 +160,18 @@ already in the baseline.
     HID reports for a keyboard and a mouse, and endpoint re-arming
     (`kernel/xhci.c`). spiral-vm models the controller so `make test` runs
     the whole path; physical USB hardware and hubs are still untested.
+33. **SMP foundation — partial.** The MADT processor list is parsed and the
+    boot line reports how many CPUs the firmware offers and which APIC id this
+    CPU is (`kernel/acpi.c`, `kernel/arch.c`); `kernel/include/spinlock.h`
+    provides a ticket lock with `lock xaddl` and guards the syscall logger.
+    AP startup (INIT-SIPI trampoline, per-CPU GDT/TSS/stacks, IPIs, per-core
+    scheduling) is not implemented, and no test claims a second CPU runs.
 
 ## What is deliberately not on the list
 
-SMP scheduling, a real WiFi radio driver, physical UEFI/Secure Boot and USB
+SMP scheduling (the MADT processor list and a ticket spinlock exist, AP
+startup and per-CPU state do not), a real WiFi radio driver, physical
+UEFI/Secure Boot and USB
 boot, USB storage and hubs, audio and an installer are not claimed as complete. They are the next
 sections to add on top of the baseline in `docs/BASELINE.md`; the boot line and
 `baseline` command report their absence rather than hiding it.

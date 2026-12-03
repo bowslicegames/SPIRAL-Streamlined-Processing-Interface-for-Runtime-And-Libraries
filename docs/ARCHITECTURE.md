@@ -145,7 +145,9 @@ process is active; the final process's space is released by `proc_reset()`
 when the shell resumes.
 
 There are 16 slots and one CPU: scheduling is round-robin, with no priorities,
-cooperative kernel threads and no SMP. `wait4` blocks (or returns 0 with
+cooperative kernel threads and no AP startup. The MADT processor list is
+parsed and a ticket spinlock exists for the day APs start, but every process
+runs on the bootstrap CPU. `wait4` blocks (or returns 0 with
 `WNOHANG`);
 `ps` reports the process
 table and the current process.
@@ -288,7 +290,7 @@ link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
 frames, USB HID translation/enumeration (report delivery when scripted
 input is present), and a final heap consistency check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs
 spiral-vm with its test-exit port and `--usb-keys`, and checks for
-`SELFTEST: PASS 68/68`.
+`SELFTEST: PASS 70/70`.
 
 ## 10. Display, input and restartable sections
 

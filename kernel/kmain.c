@@ -67,6 +67,12 @@ void kmain(uint32_t magic, uint32_t mbi) {
     else
         kprintf("\033[1;33m[warn]\033[0m W^X: kernel page split incomplete, some 2 MiB pages stay RWX\n");
     kprintf("\033[32m[ ok ]\033[0m randomness: %s\n", arch_random_source());
+    if (arch_cpu_count() > 0)
+        kprintf("\033[32m[ ok ]\033[0m smp: %d CPU%s in MADT, CPUID APIC id %u (AP startup not implemented)\n",
+                arch_cpu_count(), arch_cpu_count() == 1 ? "" : "s",
+                (unsigned)arch_lapic_id());
+    else
+        kprintf("\033[1;33m[warn]\033[0m smp: no MADT processor list, single-CPU PIC boot\n");
     kprintf("\033[32m[ ok ]\033[0m gdt + tss, idt 256 vectors, pic, pit %lu Hz\n", arch_ticks_hz());
     kprintf("\033[32m[ ok ]\033[0m cpu: %s\n", cpu_brand());
 

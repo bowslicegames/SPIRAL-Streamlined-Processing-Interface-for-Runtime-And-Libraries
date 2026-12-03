@@ -491,17 +491,23 @@ static void build_acpi(void) {
     memcpy(dsdt + 36, aml, sizeof aml);
     acpi_checksum(dsdt, 48);
 
-    /* MADT: one local APIC and one IOAPIC; the kernel boots on the PIC. */
+    /* MADT: one enabled processor, one local APIC and one IOAPIC; the
+     * kernel still boots on the PIC and does not start the APs. */
     uint8_t *madt = ram + MADT_ADDR;
-    acpi_header(madt, "APIC", 56, 4, "SPIRALMADT");
+    acpi_header(madt, "APIC", 64, 4, "SPIRALMADT");
     wr32(madt + 36, 0xFEE00000);          /* local APIC */
     wr32(madt + 40, 1);                   /* PC-AT compatible */
-    madt[44] = 1;                         /* IOAPIC entry */
-    madt[45] = 12;
-    madt[46] = 0;                         /* IOAPIC id */
-    wr32(madt + 48, 0xFEC00000);
-    wr32(madt + 52, 0);                   /* GSI base */
-    acpi_checksum(madt, 56);
+    madt[44] = 0;                         /* processor local APIC */
+    madt[45] = 8;
+    madt[46] = 0;                         /* ACPI processor id */
+    madt[47] = 0;                         /* local APIC id */
+    wr32(madt + 48, 1);                   /* enabled */
+    madt[52] = 1;                         /* IOAPIC entry */
+    madt[53] = 12;
+    madt[54] = 0;                         /* IOAPIC id */
+    wr32(madt + 56, 0xFEC00000);
+    wr32(madt + 60, 0);                   /* GSI base */
+    acpi_checksum(madt, 64);
 
     /* MCFG: configuration space is one ECAM window for bus 0.  The kernel
      * uses it for enumeration, so a scan is memory reads, not 16 Ki port

@@ -31,6 +31,8 @@ typedef struct {
     uint8_t   s5_type;
     bool      s5_known;
     bool      madt;
+    int       cpus;              /* enabled processor entries in the MADT */
+    uint8_t   cpu_apic_id[16];
     uint32_t  lapic_base;
     int       ioapics;
     uint32_t  ioapic_addr[4];

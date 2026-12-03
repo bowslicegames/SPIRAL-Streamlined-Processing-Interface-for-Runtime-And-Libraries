@@ -215,8 +215,9 @@ heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 68/68 checks in 110-155 ms of boot (including the kernel's own
-W^X page permissions, SMEP, entropy quality and address-space reclamation), and
+and reports 70/70 checks in 110-155 ms of boot (including the kernel's own
+W^X page permissions, SMEP, entropy quality, address-space reclamation, the
+ACPI processor list and the ticket spinlock), and
 `make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
 outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot.
 The exact procedures and the things **not** verified (real VNC input, real touch
@@ -276,7 +277,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 68/68
+SELFTEST: PASS 70/70
 selftest: PASS
 ```
 
@@ -449,7 +450,8 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 The honest gaps, in rough priority order: a journaling filesystem with
 partitions and multiple disks, ELF dynamic linking, a PE DLL loader, ARM64
-execution for iOS/Android native code, SMP scheduling, a real Wi-Fi radio
+execution for iOS/Android native code, SMP scheduling (the processor list and
+a ticket lock are in place; AP startup is not), a real Wi-Fi radio
 driver, HTTPS/TLS, IPv6 TCP/upstream routing, a graphics stack (GPU acceleration and
 mode setting beyond Bochs VBE), and a capability-based security model. None of these are claimed
 today.
