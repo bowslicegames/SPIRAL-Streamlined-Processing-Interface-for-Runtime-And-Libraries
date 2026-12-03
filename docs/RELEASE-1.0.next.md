@@ -1,9 +1,12 @@
 # Spiral OS 1.0.next
 
-This release makes Spiral independent of QEMU as a platform assumption. QEMU
-is still the CI test machine, but the kernel now boots from any Multiboot 1 or
-2 loader, discovers the machine through ACPI and PCI, and reports what is
-missing instead of assuming a QEMU device.
+This release makes Spiral independent of QEMU as a platform assumption **and**
+as the default test machine. The repository now ships `spiral-vm`, a
+first-party KVM loader/VMM (`tools/spiral-vm.c`), and `make run`/`make test`
+use it; QEMU remains only for the device models spiral-vm does not implement
+yet (e1000/RTL8139, AHCI/NVMe, ISO/UEFI, GUI). The kernel boots from any
+Multiboot 1 or 2 loader, discovers the machine through ACPI and PCI, and
+reports what is missing instead of assuming a QEMU device.
 
 This is the next 1.0.x snapshot, not 1.1.0: the WiFi item now has real 802.11
 frame parsing/building and a PCI ivshmem frame transport, but it is still a
@@ -18,7 +21,7 @@ is the numeric 1.0.4 snapshot (the next patch after 1.0.3).
 targets from [docs/BASELINE.md](../docs/BASELINE.md):
 
 ```
-[ ok ] baseline 8/8 required targets met (47 ms, 249 MiB RAM, multiboot2 firmware)
+[ ok ] baseline 8/8 required targets met (127 ms, 255 MiB RAM, multiboot2 firmware)
 ```
 
 Eight required targets (boot handoff, long mode, NX, CR0.WP, 128 MiB RAM,
@@ -30,6 +33,11 @@ Windows 11 comparison and the exact measurement points are in
 
 ## Firmware and devices
 
+* `tools/spiral-vm.c`: a KVM VMM that loads the Multiboot ELF, builds the
+  Multiboot 2 tags, synthesizes the ACPI tables (FADT, DSDT, MADT, MCFG,
+  HPET), provides ECAM PCI configuration space, an 8042 keyboard/mouse, a
+  Bochs VBE linear framebuffer, the ivshmem Wi-Fi test radio, a legacy IDE
+  disk, serial COM1, the test-exit port and ACPI poweroff.
 * Multiboot 1 and Multiboot 2 headers; `bootinfo.c` parses either tag list,
   including the memory map, command line, framebuffer and the inline RSDP
   copies in ACPI tags 14/15 (they are not address fields).
@@ -46,6 +54,10 @@ Windows 11 comparison and the exact measurement points are in
   a BIOS core and a standalone x86_64-efi GRUB in a FAT boot image.
   `make test-iso` boots it under BIOS and UEFI/OVMF; the Release ISO workflow
   runs the same two boot tests from CD-ROM.
+* The kernel's SYSRET STAR base is `0x13`, not `0x10`: AMD's SYSRET keeps the
+  user SS at RPL 0 (`0x18`), and the old base produced a #GP in the first
+  context switch under KVM. This was the one real bug KVM exposed; QEMU TCG had
+  hidden it.
 
 ## Security fixes the baseline found
 
@@ -61,10 +73,16 @@ which are fixed rather than suppressed:
 
 ## Verification
 
-* `make test`: `SELFTEST: PASS 57/57` (the baseline adds one check).
-* `make test-nic`: the same selftest with `-nic user,model=e1000`; loopback and
-  the local IPv6 link-local echo path both pass (`PASS 57/57`).
-* `make test-wifi`: the self-test with QEMU `ivshmem-plain` and
+* `make test`: `SELFTEST: PASS 57/57` on spiral-vm in 5.6 s wall time
+  (120 ms guest boot; the baseline adds one check). If `/dev/kvm` is not
+  usable the test scripts fall back to QEMU, so CI without nested
+  virtualization still runs.
+* `make run-disk` on a populated 32 MiB IDE disk: `baseline 8/8`, boot
+  387 ms after the ATA driver was changed from 256 per-word port exits per
+  sector to one `rep insw`/`rep outsw` per sector.
+* `make test-nic`: the same selftest with `-nic user,model=e1000` under QEMU;
+  loopback and the local IPv6 link-local echo path both pass (`PASS 57/57`).
+* `make test-wifi`: the self-test with spiral-vm `--ivshmem` and
   `tools/wifi-peer.py`; the PCI driver scans, authenticates, associates and
   round-trips a real 802.11 data frame (`PASS 57/57`).
 * `make test-storage`: two boots on a fresh AHCI disk, deep-path write and
@@ -95,7 +113,12 @@ which are fixed rather than suppressed:
   Wi-Fi driver, no WPA2 handshake and no IP-over-WiFi data path; the host peer
   in `make test-wifi` is a test transport, not an access point.
 * No installer: `/home` persists when a disk is attached, otherwise it is
-  volatile and `store` says so.
+  volatile and `store` says so. spiral-vm supports the IDE disk; AHCI/NVMe
+  persistence is still tested with QEMU.
+* spiral-vm has no graphics window, no e1000/RTL8139 NIC, no AHCI/NVMe
+  controller and no fw_cfg device yet: `make gui`, `make test-nic`,
+  `make test-net`, `make test-storage` and `make test-fwcfg` still use QEMU,
+  which is why those device models are stated as QEMU-tested only.
 * No SMP, USB, GPU, Wi-Fi radio, audio or TPM support yet; these are the next
   sections in [docs/IMPROVEMENTS.md](../docs/IMPROVEMENTS.md).
 * The kernel image is still linked with one RWX load segment; `paging`/`linker`

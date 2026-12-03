@@ -426,7 +426,12 @@ uint64_t user_setup_unix_stack(int argc, char **argv, uint64_t entry, const char
 /* ------------------------------------------------------------ lifecycle */
 
 static void syscall_setup(void) {
-    wrmsr(0xC0000081, ((uint64_t)0x10 << 48) | ((uint64_t)0x08 << 32));
+    /* SYSRET computes CS = STAR[63:48] + 16 and SS = STAR[63:48] + 8.
+     * On AMD the SS result keeps its RPL (0x18 for a 0x10 base), so the
+     * base must be 0x13: 0x13 + 16 = 0x23 (user code) and 0x13 + 8 =
+     * 0x1b (user data), with RPL 3 on both CPUs.  SYSCALL uses
+     * STAR[47:32] = 0x08 and gets SS = 0x10 (kernel data). */
+    wrmsr(0xC0000081, ((uint64_t)0x13 << 48) | ((uint64_t)0x08 << 32));
     wrmsr(0xC0000082, (uint64_t)syscall_entry);
     wrmsr(0xC0000084, 0x600); /* clear IF and DF on entry */
     uint64_t efer = rdmsr(0xC0000080);

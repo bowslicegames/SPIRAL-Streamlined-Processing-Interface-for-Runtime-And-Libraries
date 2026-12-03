@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build Spiral with the in-kernel self-test and run it headlessly.
-# QEMU's isa-debug-exit reports the suite status through port 0xf4.
+# spiral-vm (the first-party KVM loader) implements the test-exit port 0xf4;
+# an explicit NIC run keeps QEMU, which has the e1000/RTL8139 device models.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,11 +16,37 @@ if ! make BUILD="$BUILD_DIR" CFLAGS_EXTRA='-DSPIRAL_SELFTEST -DSPIRAL_TEST_EXIT'
     exit 1
 fi
 
-timeout 60 scripts/qemu.sh -kernel "$BUILD_DIR/spiral.elf" -display none \
-    -serial stdio -no-reboot -m 256M -nic "${NIC:-none}" \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1
+machine=${SPIRAL_MACHINE:-auto}
+if [ "$machine" = auto ]; then
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+        machine=spiral-vm
+    else
+        machine=qemu
+    fi
+fi
+if [ -n "${NIC:-}" ]; then
+    machine=qemu        # the e1000/RTL8139 device models live in QEMU
+fi
 
-# QEMU exits with (code << 1) | 1, and timeout may report 124.
+case "$machine" in
+spiral-vm)
+    make vmm >/dev/null
+    timeout 120 build/spiral-vm -kernel "$BUILD_DIR/spiral.elf" -m 256M \
+        -display none -serial stdio --timeout 90 > "$LOG" 2>&1
+    ;;
+qemu)
+    timeout 120 scripts/qemu.sh -kernel "$BUILD_DIR/spiral.elf" -display none \
+        -serial stdio -no-reboot -m 256M -nic "${NIC:-none}" \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1
+    ;;
+*)
+    echo "FAIL: SPIRAL_MACHINE must be auto, spiral-vm or qemu" >&2
+    exit 2
+    ;;
+esac
+
+# The guest's test-exit code is the suite status (0 = pass), and timeout may
+# report 124 if the machine never exits.
 status=$?
 plain=$(sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\x1b\[K//g' -e 's/\r//g' "$LOG")
 
@@ -29,7 +56,7 @@ if grep -q "SELFTEST: PASS" <<<"$plain"; then
     exit 0
 fi
 
-echo "selftest: FAIL (qemu status $status)" >&2
+echo "selftest: FAIL (machine status $status)" >&2
 echo "---------------- kernel output ----------------" >&2
 echo "$plain" >&2
 exit 1

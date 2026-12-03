@@ -1,8 +1,9 @@
 #!/bin/sh
 # Spiral - build and boot the self-test with the ivshmem 802.11 radio.
 #
-# QEMU has no 802.11 NIC.  ivshmem-plain gives the guest a PCI shared-memory
-# BAR; tools/wifi-peer.py maps the same file and answers real 802.11 frames.
+# QEMU has no 802.11 NIC.  spiral-vm's --ivshmem maps a PCI shared-memory
+# BAR (the same 1af4:1110 layout QEMU's ivshmem-plain uses);
+# tools/wifi-peer.py maps the same file and answers real 802.11 frames.
 # The boot must use the PCI path, which is why the log is checked for the
 # "ivshmem" backend marker as well as the self-test result.
 set -eu
@@ -38,12 +39,35 @@ if ! grep -q 'wifi-peer: ready' "$PEERLOG"; then
     exit 1
 fi
 
-echo "booting with ivshmem 802.11 radio..."
-timeout 90 scripts/qemu.sh -kernel build-test/spiral.elf -display none \
-    -serial stdio -no-reboot -m 256M -nic none \
-    -object memory-backend-file,id=wifi,size=1M,mem-path="$SHM",share=on \
-    -device ivshmem-plain,memdev=wifi \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1 || true
+machine=${SPIRAL_MACHINE:-auto}
+if [ "$machine" = auto ]; then
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+        machine=spiral-vm
+    else
+        machine=qemu
+    fi
+fi
+
+case "$machine" in
+spiral-vm)
+    echo "booting with ivshmem 802.11 radio on spiral-vm..."
+    make vmm >/dev/null
+    timeout 120 build/spiral-vm -kernel build-test/spiral.elf -m 256M \
+        -display none -serial stdio --ivshmem "$SHM" --timeout 90 > "$LOG" 2>&1 || true
+    ;;
+qemu)
+    echo "booting with ivshmem 802.11 radio on QEMU..."
+    timeout 120 scripts/qemu.sh -kernel build-test/spiral.elf -display none \
+        -serial stdio -no-reboot -m 256M -nic none \
+        -object memory-backend-file,id=wifi,size=1M,mem-path="$SHM",share=on \
+        -device ivshmem-plain,memdev=wifi \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1 || true
+    ;;
+*)
+    echo "wifi-test: SPIRAL_MACHINE must be auto, spiral-vm or qemu" >&2
+    exit 2
+    ;;
+esac
 
 plain=$(sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\r//g' "$LOG")
 if ! printf '%s' "$plain" | grep -q 'SELFTEST: PASS'; then

@@ -182,7 +182,16 @@ void pci_init(void) {
         }
     }
 
-    for (uint32_t bus = 0; bus < 256; bus++) {
+    /* MCFG declares which buses exist.  On a machine whose firmware owns
+     * only bus 0 (or a small range), walking all 256 makes boot wait for
+     * 8 Ki config reads that can only miss; use the declared range and
+     * keep the full scan for firmware without MCFG. */
+    uint32_t first = 0, last = 255;
+    if (ecam_ready) {
+        first = ecam_start;
+        last = ecam_end;
+    }
+    for (uint32_t bus = first; bus <= last; bus++) {
         for (uint8_t dev = 0; dev < 32; dev++) {
             uint32_t id0 = cfg_read32((uint8_t)bus, dev, 0, 0);
             if ((id0 & 0xFFFFu) == 0xFFFFu) continue;

@@ -17,22 +17,22 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
 
 ```
-image: build/spiral.elf (547432 bytes)
-[ ok ] ps/2: keyboard, ps2-mouse+wheel (id 3, 8042 cfg 41->43, irq mask f8/ef)
-[ ok ] multiboot1 -> long mode, paging, NX, 4-level tables
+spiral-vm: build/spiral.elf, 256 MiB, entry 001100e0, Multiboot 2 at 00007000
+[ .. ] no network adapter (e1000 or rtl8139)
+[ ok ] ps/2: keyboard, ps2-mouse (id 0, 8042 cfg 03->03, irq mask f8/ef)
+[ ok ] multiboot2 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
-[ ok ] cpu: QEMU Virtual CPU version 2.5+
+[ ok ] cpu: x86_64 processor
 [ ok ] heap 3874 KiB, frames 2048 x 4 KiB
 [ ok ] initrd 174080 bytes -> ramfs, 26 files
 [ .. ] no disk: ramfs only, /home is volatile
-[ ok ] platform multiboot1 firmware, loader qemu, 255 MiB, ACPI present, PCI 6 devices
-[ ok ] network: e1000 52:54:00:12:34:56, link up
+[ ok ] platform multiboot2 firmware, loader spiral-vm, 255 MiB, ACPI present, PCI 3 devices
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in
 [ ok ] sections: console fs storage network input graphics shell desktop personas
 [ ok ] desktop: 1024x768x32 bochs-vbe, mouse + keyboard + touch
-[ ok ] conch shell ready, boot complete at 47 ms
-[ ok ] baseline 8/8 required targets met (47 ms, 255 MiB RAM, multiboot1 firmware)
+[ ok ] conch shell ready, boot complete at 127 ms
+[ ok ] baseline 8/8 required targets met (127 ms, 255 MiB RAM, multiboot2 firmware)
 ```
 
 ## Is this a Linux distribution?
@@ -59,12 +59,16 @@ not lineage. The system name reported by `uname -s` is the single word
 `Spiral`; the product name is **Spiral OS**.
 
 Build-time externals are the toolchain (GCC, binutils, objcopy), GNU Make,
-Python 3 for the payload generators, and QEMU as the test machine. The image is
-a Multiboot 1+2 ELF, not a boot sector: any compliant loader (QEMU's `-kernel`,
-GRUB BIOS or GRUB UEFI) enters the 32-bit stage 1, which builds the page
-tables and enters the 64-bit kernel. The image does not depend on QEMU: it uses
-ACPI, PCI (legacy or ECAM) and IDE/AHCI/NVMe through their standard
-interfaces, and reports missing hardware instead of faking it. `make iso` builds a hybrid BIOS/UEFI ISO with `scripts/mkiso.sh`; `make test-iso`
+Python 3 for the payload generators, and **spiral-vm**, this repository's own
+KVM loader/VMM (`tools/spiral-vm.c`), as the default test machine. QEMU is
+used only where spiral-vm has no equivalent device model yet: the e1000/RTL8139
+NIC tests, AHCI/NVMe persistence, the ISO/UEFI boot test and the graphical
+window. The image is a Multiboot 1+2 ELF, not a boot sector: any compliant
+loader (spiral-vm, QEMU's `-kernel`, GRUB BIOS or GRUB UEFI) enters the 32-bit
+stage 1, which builds the page tables and enters the 64-bit kernel. The image
+does not depend on QEMU: it uses ACPI, PCI (legacy or ECAM) and IDE/AHCI/NVMe
+through their standard interfaces, and reports missing hardware instead of
+faking it. `make iso` builds a hybrid BIOS/UEFI ISO with `scripts/mkiso.sh`; `make test-iso`
 boots `build/spiral.iso` under BIOS and UEFI/OVMF, and the `Release ISO`
 workflow copies it to `spiral-os-<version>.iso` and boot-tests both paths from
 CD-ROM. The
@@ -146,7 +150,8 @@ one row at a time. A thousand idle presents produce zero frames.
   QEMU's user-network IPv6 router, and the self-test also uses a synthetic
   external L2 peer. The WiFi MAC builds and parses real
   802.11 management/data frames (probe, auth, association, data + FCS), and
-  the QEMU `ivshmem-plain` PCI test radio carries them to a host peer; the
+  the ivshmem PCI test radio does (spiral-vm `--ivshmem`, or QEMU's
+  `ivshmem-plain`); it carries them to a host peer; the
   in-kernel radio is the no-peer fallback. The PSK is a control-plane string
   comparison, not WPA2, and there is still no hardware Wi-Fi driver or
   IP-over-WiFi path. The
@@ -204,31 +209,40 @@ heap (260 KiB peak) and four 4 KiB frames; the allocators are fixed at 4 MiB of
 heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
-`app install` were exercised across reboots; `make test` reports 57/57 and
+`app install` were exercised across reboots; `make test` now runs on spiral-vm
+and reports 57/57 in 120-127 ms of boot, and
 `make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
-outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot. The
-exact procedures and the things **not** verified (real VNC input, real touch
+outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot.
+The exact procedures and the things **not** verified (real VNC input, real touch
 or ATA hardware, power loss) are listed in [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Build and run
 
-Requirements: `gcc`, `ld`, `objcopy`, GNU `make`, `python3`, QEMU (`qemu-system-x86_64`) for the test machine, and `grub-mkimage`/`grub-mkstandalone` (`grub-pc-bin`, `grub-efi-amd64-bin`), `xorriso` and `mtools` for `make iso`. `make test-iso` also needs OVMF (`ovmf`).
+Requirements: `gcc`, `ld`, `objcopy`, GNU `make`, `python3`, a Linux host with
+`/dev/kvm` for spiral-vm, and `grub-mkimage`/`grub-mkstandalone`
+(`grub-pc-bin`, `grub-efi-amd64-bin`), `xorriso` and `mtools` for `make iso`.
+QEMU is only needed for `make test-iso`/`test-fwcfg` and the e1000, storage and
+GUI tests; `make test-iso` also needs OVMF (`ovmf`). If `/dev/kvm` is not
+usable (for example a CI runner without nested virtualization), `make test` and
+`make test-wifi` fall back to QEMU automatically; `SPIRAL_MACHINE=qemu` forces
+that path, and `SPIRAL_MACHINE=spiral-vm` forces KVM.
 No cross-compiler is needed: stage 1 is built with `-m32`, the kernel with the
 host's `-m64`.
 
 ```sh
 make            # build build/spiral.elf
-make run        # boot it, serial console on stdio (Ctrl-A X to quit)
+make vmm        # build build/spiral-vm (the first-party KVM loader)
+make run        # boot on spiral-vm, serial console on stdio (Ctrl-C to quit)
 make iso        # hybrid BIOS/UEFI ISO through scripts/mkiso.sh
-make test-iso   # boot that ISO under BIOS and UEFI/OVMF
-make gui        # boot it with a graphical window (VNC, SDL, GTK, Cocoa...)
+make test-iso   # boot that ISO under BIOS and UEFI/OVMF (QEMU)
+make gui        # boot it with a graphical window (VNC, SDL, GTK, Cocoa...; QEMU)
 make disk       # create spiral-disk.img (32 MiB, once; survives make clean)
-make run-disk   # serial machine with the persistent disk
-make gui-disk   # graphical desktop with the persistent disk
-make run-disk APPS_TAR=/host/apps.tar   # plus a host app inbox
-make test       # build with the in-kernel self-test and run headlessly
-make test-nic   # the same self-test with an e1000, covering the IPv6 link-local
-make test-wifi  # 802.11 frames over the QEMU ivshmem PCI test radio
+make run-disk   # spiral-vm with the persistent IDE disk
+make gui-disk   # graphical desktop with the persistent disk (QEMU)
+make run-disk APPS_TAR=/host/apps.tar   # plus a host app inbox (QEMU fw_cfg)
+make test       # build with the in-kernel self-test and run on spiral-vm
+make test-nic   # the same self-test with an e1000 (QEMU), IPv6 link-local
+make test-wifi  # 802.11 frames over the ivshmem radio (spiral-vm --ivshmem)
 make test-storage # boot twice on a fresh disk: deep path + deletion survival
 make test-restore # a validating but failing snapshot must not damage the tree
 make test-net     # DHCP, IPv4/IPv6 ping, HTTP in/out and sockets in one boot
@@ -263,8 +277,9 @@ selftest: PASS
 `build/spiral.elf` is a 32-bit Multiboot 1 ELF that carries the 64-bit kernel
 as an embedded blob, so it is not a Linux `bzImage`: whatever loads it must be
 a Multiboot loader that enters the 32-bit stage 1, which then switches to long
-mode. QEMU's `-kernel` is one of those loaders, and `make run`/`make gui` use
-it through `scripts/qemu.sh`; GRUB is the other, so `scripts/mkiso.sh` packs
+mode. spiral-vm, QEMU's `-kernel` and GRUB are those loaders: `make run` and
+`make test` use spiral-vm, `make gui` and the ISO tests use QEMU/GRUB, and
+`scripts/mkiso.sh` packs
 the same ELF into a bootable ISO with BIOS and UEFI El Torito entries, and
 `make test-iso` / the `Release ISO` workflow boot-test both from CD-ROM.
 
@@ -395,7 +410,7 @@ kernel/          the kernel and shell
   selftest.c     in-kernel test suite
   compat.c       format identification and the compatibility matrix
 user/            freestanding Linux-ABI test programs
-tools/           mkpe.py, mkmacho.py, mkdex.py, mkios.py, mkinitrd.py
+tools/           spiral-vm.c, mkpe.py, mkmacho.py, mkdex.py, mkios.py, mkinitrd.py
 initrd/          files baked into the ramfs, including apps/*/app.conf
 scripts/         qemu.sh, test.sh
 docs/            architecture, compatibility, design, desktop, shell, demo transcript

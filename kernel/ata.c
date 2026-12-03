@@ -11,6 +11,25 @@
 #include "block.h"
 #include "pci.h"
 
+/* One PIO transfer per 512-byte sector instead of 256 separate port reads:
+ * under KVM each port access is a VM exit, and a populated disk made boots
+ * miss the 3000 ms baseline when every word exited.  The controller's data
+ * register is byte-stream-like: rep insw/outsw have exactly inw/outw's
+ * little-endian memory layout. */
+static inline void ata_pio_read(uint16_t port, void *dst, unsigned words) {
+    __asm__ volatile("rep insw"
+                     : "+D"(dst), "+c"(words)
+                     : "d"(port)
+                     : "memory");
+}
+
+static inline void ata_pio_write(uint16_t port, const void *src, unsigned words) {
+    __asm__ volatile("rep outsw"
+                     : "+S"(src), "+c"(words)
+                     : "d"(port)
+                     : "memory");
+}
+
 #define ATA_DATA      0
 #define ATA_ERR       1
 #define ATA_FEATURES  1
@@ -124,12 +143,8 @@ static bool ide_read_op(block_dev_t *b, uint64_t lba, uint32_t count, void *buf)
         if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
         for (uint32_t s = 0; s < chunk; s++) {
             if (!ide_wait(d, 0, true)) return false;
-            for (int i = 0; i < 256; i++) {
-                uint16_t v = inw(d->io + ATA_DATA);
-                out[0] = (uint8_t)v;
-                out[1] = (uint8_t)(v >> 8);
-                out += 2;
-            }
+            ata_pio_read(d->io + ATA_DATA, out, 256);
+            out += 512;
             ide_delay();
         }
         /* Wait for the command to complete before the next select: a
@@ -154,11 +169,8 @@ static bool ide_write_op(block_dev_t *b, uint64_t lba, uint32_t count,
         if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
         for (uint32_t s = 0; s < chunk; s++) {
             if (!ide_wait(d, 0, true)) return false;
-            for (int i = 0; i < 256; i++) {
-                uint16_t v = (uint16_t)(in[0] | ((uint16_t)in[1] << 8));
-                outw(d->io + ATA_DATA, v);
-                in += 2;
-            }
+            ata_pio_write(d->io + ATA_DATA, in, 256);
+            in += 512;
             ide_delay();
         }
         if (!ide_wait(d, ATA_SR_DRDY, false)) return false;
@@ -221,7 +233,7 @@ static bool identify(uint16_t io, uint16_t ctrl, int slave, ide_drive_t *d) {
     if (!ide_wait(d, 0, true)) return false;
 
     uint16_t id[256];
-    for (int i = 0; i < 256; i++) id[i] = inw(io + ATA_DATA);
+    ata_pio_read(io + ATA_DATA, id, 256);
     ide_delay();
 
     if (!id[0]) return false;

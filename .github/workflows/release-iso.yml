@@ -49,6 +49,21 @@ jobs:
             build-essential python3 grub-pc-bin grub-efi-amd64-bin grub-common \
             xorriso mtools qemu-system-x86 ovmf
 
+      - name: Enable KVM for spiral-vm
+        run: |
+          # GitHub's hosted runners can expose /dev/kvm but not always with the
+          # runner user's group; 0666 is the documented KVM-in-CI setup.  If the
+          # host has no nested virtualization, scripts/test.sh falls back to
+          # QEMU's isa-debug-exit so the release can still be tested.
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm || true
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "KVM available: make test uses spiral-vm"
+          else
+            echo "::warning::/dev/kvm is unavailable; make test falls back to QEMU"
+          fi
+
       - name: Resolve the release tag
         id: tag
         env:
@@ -95,9 +110,11 @@ jobs:
         run: |
           set -euo pipefail
           # make test covers the synthetic external IPv6 peer, SLAAC/router,
-          # loopback and the deterministic 802.11 fallback.  make test-wifi
-          # boots the same self-test with QEMU ivshmem-plain and the host
-          # radio peer, so the PCI 802.11 frame path is exercised too.
+          # loopback and the deterministic 802.11 fallback.  On a KVM-capable
+          # runner it runs on spiral-vm; otherwise it falls back to QEMU.
+          # make test-wifi boots the same self-test with the ivshmem radio
+          # (spiral-vm --ivshmem, or QEMU's ivshmem-plain as fallback) and the
+          # host radio peer, so the PCI 802.11 frame path is exercised too.
           # make test-net exercises QEMU's user-network IPv6 router (RS/RA,
           # SLAAC and link-local/global pings) plus DHCP, IPv4, HTTP and the
           # socket ABI.

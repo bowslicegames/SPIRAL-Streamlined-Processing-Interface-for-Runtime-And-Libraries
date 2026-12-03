@@ -13,7 +13,7 @@ These are properties of the system as built, not aspirations:
 
 | Property | Spiral | A mainstream system |
 |---|---|---|
-| Boot to a usable shell | **~47 ms** on the QEMU test machine (measured, `boot complete at N ms`; target <= 3000 ms) | seconds |
+| Boot to a usable shell | **~127 ms** on spiral-vm, 47 ms on QEMU TCG (measured, `boot complete at N ms`; target <= 3000 ms) | seconds |
 | Whole OS image | **547,432 bytes** | gigabytes |
 | Restart a subsystem | **2 µs – 14.3 ms** per section, in place, without a reboot | reboot required |
 | Source to read | ~9k lines of C/asm in a small tree | millions of lines |

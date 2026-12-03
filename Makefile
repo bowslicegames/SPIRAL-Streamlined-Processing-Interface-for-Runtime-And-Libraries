@@ -1,14 +1,21 @@
 # Spiral - build system
 #
 #   make          build the bootable image (build/spiral.elf)
-#   make run      boot it in QEMU with the serial console on stdio
+#   make run      boot it on spiral-vm (KVM) with the serial console on stdio
 #   make test     build with the self-test and run it headlessly
+#   make vmm      build the first-party KVM loader/VMM (tools/spiral-vm.c)
 #   make clean    remove build output
 
 CC      ?= gcc
+HOSTCC  ?= cc
 LD      ?= ld
 OBJCOPY ?= objcopy
 PYTHON  ?= python3
+
+# The first-party machine: a small KVM loader/VMM instead of QEMU.  QEMU is
+# still used for the ISO/UEFI boot test, the e1000 NIC, AHCI/NVMe persistence
+# tests and the graphical window, which spiral-vm does not implement yet.
+VMM := build/spiral-vm
 
 APPS_TAR ?=
 # Set GRUB_LIB to a non-system GRUB module prefix (for example an extracted
@@ -56,7 +63,7 @@ USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bi
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 
-.PHONY: all run run-disk disk gui gui-disk test test-nic test-wifi test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
+.PHONY: all vmm run run-disk disk gui gui-disk test test-nic test-wifi test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
 
 all: $(IMAGE)
 
@@ -172,9 +179,15 @@ $(IMAGE): $(BUILD)/boot32.o $(K64OBJ) kernel/linker32.ld
 
 # --- developer conveniences -------------------------------------------------
 
-run: $(IMAGE)
+# spiral-vm has no fw_cfg device, so the explicit APPS_TAR build keeps using
+# QEMU; every other run boots on the first-party VMM.
+run: $(IMAGE) $(if $(APPS_TAR),,vmm)
+ifeq ($(APPS_TAR),)
+	$(VMM) -kernel $(IMAGE) -m 256M -display none -serial stdio
+else
 	scripts/qemu.sh -kernel $(IMAGE) -display none -serial stdio $(FWCFG) \
 		-no-reboot -m 256M -nic user,model=e1000
+endif
 
 # A persistent disk for /home and installed apps.  The first run formats it
 # implicitly by writing the first snapshot; there is nothing to partition.
@@ -192,9 +205,13 @@ disk:
 	@test -f $(DISK) || truncate -s 32M $(DISK)
 	@printf 'disk: %s (%s bytes)\n' "$(DISK)" "$$(stat -c%s $(DISK))"
 
-run-disk: $(IMAGE) disk
+run-disk: $(IMAGE) disk $(if $(APPS_TAR),,vmm)
+ifeq ($(APPS_TAR),)
+	$(VMM) -kernel $(IMAGE) --disk $(DISK) -m 256M -display none -serial stdio
+else
 	scripts/qemu.sh -kernel $(IMAGE) -drive file=$(DISK),format=raw,if=ide $(FWCFG) \
 		-display none -serial stdio -no-reboot -m 256M -nic user,model=e1000
+endif
 
 # Graphical window: uses whatever display backend this QEMU was built with.
 # `make gui TOUCH=/tmp/spiral-touch.sock` attaches a COM2 touch digitizer.
@@ -209,6 +226,13 @@ gui: $(IMAGE)
 gui-disk: $(IMAGE) disk
 	scripts/qemu.sh -kernel $(IMAGE) -m 256M -nic user,model=e1000 -no-reboot $(GUIARGS) $(FWCFG) \
 		-drive file=$(DISK),format=raw,if=ide
+
+# The VMM is host code, so it is built with the host compiler, not the
+# freestanding kernel flags above.
+vmm: $(VMM)
+$(VMM): tools/spiral-vm.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -O2 -g -Wall -Wextra -o $@ $<
 
 test:
 	scripts/test.sh
