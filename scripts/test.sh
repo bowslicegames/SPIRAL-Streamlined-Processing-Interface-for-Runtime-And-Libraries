@@ -18,7 +18,8 @@ fi
 
 machine=${SPIRAL_MACHINE:-auto}
 if [ "$machine" = auto ]; then
-    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ] && make vmm >/dev/null 2>&1 &&
+       build/spiral-vm --check-kvm >/dev/null 2>&1; then
         machine=spiral-vm
     else
         machine=qemu

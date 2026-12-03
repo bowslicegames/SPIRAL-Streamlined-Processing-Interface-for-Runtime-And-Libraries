@@ -34,8 +34,8 @@ Windows 11 comparison and the exact measurement points are in
 ## Firmware and devices
 
 * `tools/spiral-vm.c`: a KVM VMM that loads the Multiboot ELF, builds the
-  Multiboot 2 tags, synthesizes the ACPI tables (FADT, DSDT, MADT, MCFG,
-  HPET), provides ECAM PCI configuration space, an 8042 keyboard/mouse, a
+  Multiboot 2 tags, synthesizes the ACPI tables (FADT, DSDT, MADT, MCFG),
+  provides ECAM PCI configuration space, an 8042 keyboard/mouse, a
   Bochs VBE linear framebuffer, the ivshmem Wi-Fi test radio, a legacy IDE
   disk, serial COM1, the test-exit port and ACPI poweroff.
 * Multiboot 1 and Multiboot 2 headers; `bootinfo.c` parses either tag list,

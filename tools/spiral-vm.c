@@ -48,7 +48,7 @@
 /* --------------------------------------------------------------- constants */
 
 #define DEFAULT_RAM_MIB 256
-#define MAX_RAM_MIB     4096
+#define MAX_RAM_MIB     4048    /* RAM ends at the Bochs LFB BAR (0xFD000000) */
 #define MB2_ADDR        0x7000u
 #define MB2_MAX         65536u
 
@@ -126,6 +126,7 @@ static uint8_t ps2_cfg = 0x03;      /* both clocks on, IRQ1+IRQ12 enabled */
 static int ps2_cfg_pending, ps2_aux_pending, ps2_rate_pending;
 static unsigned long io_exits, mmio_exits, hlt_exits, kvm_runs;
 static uint64_t vm_start_ms;
+static uint64_t last_activity;      /* last console byte in or out */
 static uint64_t now_ms(void);
 
 static void ps2_push(uint8_t v, int aux) {
@@ -271,6 +272,8 @@ static void usage(FILE *out) {
         "  -drive file=FILE,if=ide           attach an IDE disk (primary)\n"
         "  --disk FILE           attach the same disk\n"
         "  --timeout SEC         stop an idle guest (0 disables, default 0)\n"
+        "  --check-kvm           exit 0 only if /dev/kvm can create a VM\n"
+        "  Ctrl-A X              quit the host console\n"
         "  --help                this text\n");
 }
 
@@ -916,12 +919,25 @@ static int serial_pop(void) {
     return v;
 }
 
+static bool esc_pending;
+
 static void poll_stdin(void) {
     if (stdin_eof) return;
     for (int i = 0; i < 8; i++) {
         uint8_t b;
         ssize_t n = read(STDIN_FILENO, &b, 1);
         if (n == 1) {
+            last_activity = now_ms();
+            /* Ctrl-A X is the host quit key (QEMU's convention); every other
+             * byte, including a lone Ctrl-A, goes to the guest's COM1. */
+            if (esc_pending) {
+                esc_pending = false;
+                if (b == 'x' || b == 'X') { stop = true; return; }
+                serial_push(0x01);
+            } else if (b == 0x01) {
+                esc_pending = true;
+                continue;
+            }
             serial_push(b);
             continue;
         }
@@ -966,6 +982,7 @@ static void serial_out(uint16_t port, uint32_t value) {
         char c = (char)value;
         fputc(c, stdout);
         fflush(stdout);
+        last_activity = now_ms();
     }
 }
 
@@ -989,7 +1006,6 @@ static uint32_t io_in(uint16_t port, unsigned size) {
     }
     if (port == 0x71) return 0;
     if (port == 0x61) return 0;
-    if (port == 0x1CE || port == 0x1CF) return 0xFFFF & mask;
 
     if (disk_fd >= 0 &&
         ((port >= ATA_PRIMARY && port <= ATA_PRIMARY + 7) ||
@@ -1281,17 +1297,36 @@ static uint64_t now_ms(void) {
     return (uint64_t)tv.tv_sec * 1000 + (uint64_t)tv.tv_usec / 1000;
 }
 
+/* A capability probe, not a permission probe: /dev/kvm can be openable while
+ * the host has no nested virtualization, in which case KVM_CREATE_VM fails. */
+static int kvm_check(void) {
+    int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 1;
+    if (ioctl(fd, KVM_GET_API_VERSION, 0) != KVM_API_VERSION) {
+        close(fd);
+        return 1;
+    }
+    int vm = ioctl(fd, KVM_CREATE_VM, 0);
+    if (vm < 0) {
+        close(fd);
+        return 1;
+    }
+    close(vm);
+    close(fd);
+    return 0;
+}
+
 static void run_guest(void) {
-    uint64_t last_active = now_ms();
-    bool halted = false;
+    last_activity = now_ms();
     while (!stop) {
         if (ioctl(vcpu_fd, KVM_RUN, 0) < 0) {
             if (errno == EINTR) {
-                /* A halted guest with interrupts off blocks KVM_RUN until an
-                 * interrupt exists; the periodic alarm wakes this process so
-                 * an idle or panicked guest can still be timed out. */
-                if (halted && timeout_sec &&
-                    now_ms() - last_active > timeout_sec * 1000ULL) {
+                /* The periodic alarm wakes even a guest that spins with no
+                 * VM exits; no serial/disk activity for the timeout means it
+                 * is idle, halted or wedged, so stop it here as well. */
+                poll_stdin();
+                if (timeout_sec &&
+                    now_ms() - last_activity > timeout_sec * 1000ULL) {
                     fprintf(stderr, "spiral-vm: guest idle for %u s, stopping\n",
                             timeout_sec);
                     exit_code = 124;
@@ -1311,21 +1346,16 @@ static void run_guest(void) {
             io_exits++;
             handle_io();
             poll_stdin();
-            last_active = now_ms();
-            halted = false;
             break;
         case KVM_EXIT_MMIO:
             mmio_exits++;
             handle_mmio();
-            last_active = now_ms();
-            halted = false;
             break;
         case KVM_EXIT_HLT:
             hlt_exits++;
-            halted = true;
             poll_stdin();
             usleep(500);
-            if (timeout_sec && now_ms() - last_active > timeout_sec * 1000ULL) {
+            if (timeout_sec && now_ms() - last_activity > timeout_sec * 1000ULL) {
                 fprintf(stderr, "spiral-vm: guest idle for %u s, stopping\n",
                         timeout_sec);
                 exit_code = 124;
@@ -1412,6 +1442,8 @@ int main(int argc, char **argv) {
             set_disk(argv[++i]);
         } else if (!strcmp(a, "--timeout") && i + 1 < argc) {
             timeout_sec = (unsigned)strtoul(argv[++i], NULL, 0);
+        } else if (!strcmp(a, "--check-kvm")) {
+            return kvm_check();
         } else if (a[0] == '-') {
             die("unknown option %s (try --help)", a);
         } else if (!kernel) {
@@ -1454,6 +1486,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "spiral-vm: no disk attached; /home is volatile\n");
 
     terminal_setup();
+    atexit(terminal_restore);
     int status = 0;
     kvm_init(entry, MB2_ADDR);
     fprintf(stderr, "spiral-vm: %s, %lu MiB, entry %08x, Multiboot 2 at %08x\n",

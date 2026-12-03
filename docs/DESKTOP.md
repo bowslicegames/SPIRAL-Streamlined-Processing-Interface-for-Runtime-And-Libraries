@@ -459,5 +459,6 @@ tests use QEMU's `-kernel` path.
   ICMPv6 and UDP6, tested against QEMU's user-network IPv6 router and a
   synthetic external-peer self-test (no real LAN/Internet upstream, IPv6 TCP or
   DHCPv6). There is no DHCP server, TLS, packet filter language or NAT.
-  WiFi is an 802.11 frame MAC over the QEMU ivshmem test radio or the
-  deterministic fallback, not a hardware 802.11 driver and not WPA2.
+  WiFi is an 802.11 frame MAC over the ivshmem test radio (spiral-vm
+  `--ivshmem`, or QEMU's `ivshmem-plain`) or the deterministic fallback, not a
+  hardware 802.11 driver and not WPA2.

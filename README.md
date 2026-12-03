@@ -117,8 +117,9 @@ A longer transcript is in [docs/DEMO.txt](docs/DEMO.txt).
 
 ## Desktop, input and persistent storage
 
-When a linear framebuffer is available (a Multiboot one, or QEMU's stdvga
-through Bochs VBE) the kernel hands the screen to a window manager: a 40 px
+When a linear framebuffer is available (a Multiboot one, or Bochs VBE on
+spiral-vm's display / QEMU's stdvga) the kernel hands the screen to a window
+manager: a 40 px
 bottom taskbar, seven overlapping windows (Terminal, Files, Editor, System,
 Sections, Network, Browser), an application launcher, movable/maximisable/
 minimisable windows, toasts and an on-screen keyboard. The terminal still mirrors every line to
@@ -232,7 +233,7 @@ host's `-m64`.
 ```sh
 make            # build build/spiral.elf
 make vmm        # build build/spiral-vm (the first-party KVM loader)
-make run        # boot on spiral-vm, serial console on stdio (Ctrl-C to quit)
+make run        # boot on spiral-vm, serial console on stdio (Ctrl-A X to quit)
 make iso        # hybrid BIOS/UEFI ISO through scripts/mkiso.sh
 make test-iso   # boot that ISO under BIOS and UEFI/OVMF (QEMU)
 make gui        # boot it with a graphical window (VNC, SDL, GTK, Cocoa...; QEMU)
