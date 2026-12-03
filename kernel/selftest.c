@@ -130,7 +130,26 @@ int selftest_run(bool verbose) {
     check(has(out, "persisted-value"), "shell: redirection", "> /tmp/redir.txt then cat");
 
     st = capture("wc -c < /bin/hello", out, sizeof out);
-    check(st == 0 && has(out, "19648"), "shell: input redirection", "wc -c < /bin/hello");
+    /* Compare against the file that was actually built.  The byte count
+     * depends on the host toolchain, so a hardcoded size fails elsewhere. */
+    fs_node *hello_bin = fs_lookup("/bin/hello");
+    unsigned long want = hello_bin ? (unsigned long)hello_bin->size : 0;
+    unsigned long got = 0;
+    unsigned digits = 0;
+    for (const char *p = out; *p; p++) {
+        if (*p >= '0' && *p <= '9') {
+            got = got * 10 + (unsigned long)(*p - '0');
+            digits++;
+        } else if (digits || (*p != ' ' && *p != '\t')) {
+            break;
+        }
+    }
+    char wc_detail[96];
+    ksnprintf(wc_detail, sizeof wc_detail,
+              "wc said %lu (%u digit%s), file is %lu, status %d",
+              got, digits, digits == 1 ? "" : "s", want, st);
+    check(st == 0 && want && digits && got == want,
+          "shell: input redirection", wc_detail);
 
     st = capture("false; echo st=$?", out, sizeof out);
     check(st == 0 && has(out, "st=1"), "shell: $? inside a list", "false; echo $?");
