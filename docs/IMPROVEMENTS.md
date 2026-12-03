@@ -39,16 +39,24 @@ already in the baseline.
 6. **NX and W^X — done.** `EFER.NXE` is required by the baseline; user
    mappings are never writable and executable at once (`kernel/proc.c`), the ELF,
    PE and Mach-O loaders fill writable+NX and then apply final protections,
-   and `CR0.WP=1` write-protects kernel pages (`kernel/arch.c`). The baseline
-   caught and fixed three real loader faults here.
+   and `CR0.WP=1` write-protects kernel pages (`kernel/arch.c`). The kernel's
+   own segments are split by the linker (`kernel/linker64.ld`: text R E, rodata
+   R, data/bss RW) and the 2 MiB bootstrap pages are split into 4 KiB pages
+   by `paging_protect_kernel()` so the hardware sees text R-X, rodata R+NX
+   and data/bss RW+NX; both the boot line and the self-test read the real
+   PTEs back. The baseline `baseline` command now checks the EFER bit *and*
+   those page permissions. The baseline caught and fixed three real loader
+   faults here (including `kernel/isr.S` leaving code in `.rodata`).
 7. **Heap and frame allocators — done.** `kernel/mm.c` provides a coalescing
    heap and a zeroed 4 KiB frame allocator with statistics and self-checks.
 8. **On-demand MMIO window — done.** `kernel/paging.c` maps ACPI tables, PCI
    ECAM and device BARs in one 256 MiB higher-half window instead of assuming
    identity-mapped QEMU devices.
-9. **SMEP/SMAP — next.** CPUID is probed (`platform.has_smep`, `has_smap`) and
-   the baseline reports them, but CR4.SMEP/SMAP are not enabled yet. The hook is
-   `arch_init()` in `kernel/arch.c`.
+9. **SMEP/SMAP — partial.** `CR4.SMEP` is enabled in `arch_init()` when CPUID
+   offers it, the self-test checks the real CR4 bit, and the baseline target
+   requires SMEP *and* SMAP. SMAP stays off on purpose: every kernel access to
+   a user buffer (syscall copy-in/copy-out, ELF loading, DMA setup) would need
+   STAC/CLAC around it, so it is enabled only together with that discipline.
 10. **Kernel stack protection — next.** The kernel is built without a stack
     protector (`-fno-stack-protector`) for freestanding simplicity; a guard
     page per kernel stack exists through the frame allocator, but canaries are
@@ -101,7 +109,15 @@ already in the baseline.
 
 23. **Process isolation — done.** Per-process page tables, a 16-slot
     scheduler, fork/wait4, per-process FS/GS bases and FPU/SIMD context
-    switching (`kernel/proc.c`, `kernel/syscall.c`).
+    switching (`kernel/proc.c`, `kernel/syscall.c`). A child still costs no
+    frames at fork and only writes trigger COW-style eager copies; tables and
+    pages are returned by `munmap`, by reaping a child and by teardown, and the
+    self-test measures that the frame count comes back (a memset'd slot used to
+    leak every fork/exit pair). `fork` preserves the callee-saved registers
+    the child needs to return 0 like Linux, `sched_yield` is a real switch of
+    the saved syscall frame rather than one more syscall, and descriptor
+    offsets, `O_APPEND`, `getrandom` and the `access` execute bit have real
+    semantics instead of stub success.
 24. **Four binary personalities — done.** Static Linux ELF64, Windows PE32+,
     Mach-O 64 and Android DEX run or are refused with a specific error
     (`kernel/elf.c`, `pe.c`, `macho.c`, `dex.c`, `win32.c`); other formats are
@@ -135,7 +151,8 @@ already in the baseline.
 31. **Kernel threads and blocking services — done.** Cooperative kernel
     threads with two stacks and join (`kernel/kthread.c`), used by blocking
     network operations; a blocking connect does not service inbound HTTP
-    (`net_connecting`).
+    (`net_connecting`). Joining now reaps the slot, so sequential create/join
+    cycles do not exhaust `KTHREAD_MAX` (the self-test does 3× the table).
 
 32. **USB HID input over xHCI — done.** PCI discovery, controller reset,
     command/event rings, slot addressing, control transfers, boot-protocol

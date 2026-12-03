@@ -59,7 +59,7 @@ OBJS64  := $(BUILD)/boot64.o $(BUILD)/isr.o $(KOBJS) $(INITROBJ)
 STATIC_SRC := $(sort $(shell find initrd -type f))
 STATIC_DST := $(patsubst initrd/%,$(ROOT)/%,$(STATIC_SRC))
 USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bin/wx $(ROOT)/bin/forkdemo $(ROOT)/bin/tls \
-	$(ROOT)/bin/forkfd $(ROOT)/bin/fpu $(ROOT)/bin/waitdemo $(ROOT)/bin/socktest \
+	$(ROOT)/bin/forkfd $(ROOT)/bin/fpu $(ROOT)/bin/waitdemo $(ROOT)/bin/socktest $(ROOT)/bin/fsio \
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 
@@ -131,6 +131,12 @@ $(ROOT)/bin/waitdemo: user/waitdemo.c user/start.S | $(BUILD)
 $(ROOT)/bin/socktest: user/socktest.c user/start.S | $(BUILD)
 	@mkdir -p $(ROOT)/bin
 	$(CC) $(USER_CFLAGS) user/start.S user/socktest.c -o $@ -Wl,-e,_start
+
+# Generic rule for user-space test programs; the explicit rules above predate
+# it and still win for their names.
+$(ROOT)/bin/%: user/%.c user/start.S | $(BUILD)
+	@mkdir -p $(ROOT)/bin
+	$(CC) $(USER_CFLAGS) user/start.S $< -o $@ -Wl,-e,_start
 
 $(ROOT)/bin/hello.exe: tools/mkpe.py | $(BUILD)
 	@mkdir -p $(ROOT)/bin

@@ -187,6 +187,12 @@ isr_stub_table:
     .quad isr_40, isr_41, isr_42, isr_43, isr_44, isr_45, isr_46, isr_47
     .quad isr_128
 
+/* Everything below is code again.  Without this the ring-3 entry, resume,
+ * syscall and kernel-thread stubs were assembled into .rodata, which only
+ * worked because the bootstrap map made every kernel page executable; the
+ * W^X page tables now refuse to execute read-only data. */
+.section .text
+
 
 /* ------------------------------------------------------ SYSCALL instruction */
 .global syscall_entry

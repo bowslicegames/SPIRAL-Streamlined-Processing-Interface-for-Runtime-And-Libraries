@@ -131,6 +131,84 @@ long syscall_exec(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
 static volatile uint64_t timer_ticks;
 static uint32_t timer_hz = 1000;
 
+/* ------------------------------------------------------------ cpu features */
+
+static bool cpu_has_smep;
+static bool cpu_has_rdrand;
+static bool cpu_has_rdseed;
+
+static void cpuid_leaf(uint32_t leaf, uint32_t sub, uint32_t out[4]) {
+    __asm__ volatile("cpuid"
+                     : "=a"(out[0]), "=b"(out[1]), "=c"(out[2]), "=d"(out[3])
+                     : "a"(leaf), "c"(sub));
+}
+
+bool arch_smep_enabled(void) { return cpu_has_smep; }
+
+/* ------------------------------------------------------------ randomness */
+
+/* A hardware generator is used when the CPU offers one, and every output is
+ * mixed through SplitMix64 with the TSC and the previous state, so a stuck or
+ * backdoored source does not become the only input.  Without RDRAND/RDSEED
+ * this is a TSC-seeded generator for identifiers and ASLR only: the kernel
+ * reports that as an unverified source instead of pretending it is a CSPRNG. */
+static uint64_t rng_state;
+
+static uint64_t splitmix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+static bool rdrand64(uint64_t *out) {
+    unsigned char ok = 0;
+    uint64_t v = 0;
+    __asm__ volatile("rdrand %0; setc %1" : "=r"(v), "=qm"(ok));
+    if (!ok) return false;
+    *out = v;
+    return true;
+}
+
+static bool rdseed64(uint64_t *out) {
+    unsigned char ok = 0;
+    uint64_t v = 0;
+    __asm__ volatile("rdseed %0; setc %1" : "=r"(v), "=qm"(ok));
+    if (!ok) return false;
+    *out = v;
+    return true;
+}
+
+uint64_t arch_random_u64(void) {
+    uint64_t hw = 0;
+    bool have = false;
+
+    if (cpu_has_rdseed)
+        for (int i = 0; i < 8 && !have; i++) have = rdseed64(&hw);
+    if (!have && cpu_has_rdrand)
+        for (int i = 0; i < 8 && !have; i++) have = rdrand64(&hw);
+
+    rng_state = splitmix64(rng_state ^ hw ^ cpu_rdtsc());
+    return rng_state;
+}
+
+void arch_random_bytes(void *dst, size_t n) {
+    uint8_t *p = dst;
+    while (n) {
+        uint64_t v = arch_random_u64();
+        size_t take = n < sizeof v ? n : sizeof v;
+        memcpy(p, &v, take);
+        p += take;
+        n -= take;
+    }
+}
+
+const char *arch_random_source(void) {
+    if (cpu_has_rdseed) return "RDSEED+RDRAND, SplitMix64 mixed";
+    if (cpu_has_rdrand) return "RDRAND, SplitMix64 mixed";
+    return "TSC-mixed (no hardware generator; not a CSPRNG)";
+}
+
 /* Weak hooks so the kernel links before the process layer exists. */
 __attribute__((weak))
 void proc_user_fault(regs_t *r) {
@@ -354,6 +432,20 @@ void arch_poweroff(void) {
 
 void arch_init(void) {
     uint64_t cr0, cr4;
+    uint32_t f[4] = { 0, 0, 0, 0 };
+
+    cpuid_leaf(0, 0, f);
+    uint32_t max_leaf = f[0];
+    if (max_leaf >= 1) {
+        cpuid_leaf(1, 0, f);
+        cpu_has_rdrand = (f[2] & (1u << 30)) != 0;   /* ECX.RDRAND */
+    }
+    if (max_leaf >= 7) {
+        cpuid_leaf(7, 0, f);
+        cpu_has_smep = (f[1] & (1u << 7)) != 0;      /* EBX.SMEP  */
+        cpu_has_rdseed = (f[1] & (1u << 18)) != 0;   /* EBX.RDSEED */
+    }
+
     /* Write-protect the page tables: a supervisor write to a read-only page
      * must fault, so the baseline's W^X check is true and a wild kernel
      * pointer cannot silently rewrite .text. */
@@ -362,8 +454,15 @@ void arch_init(void) {
     __asm__ volatile("mov %0, %%cr0" :: "r"(cr0));
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= (1ULL << 9) | (1ULL << 10); /* OSFXSR + OSXMMEXCPT */
+    if (cpu_has_smep)
+        cr4 |= (1ULL << 20);           /* SMEP: no ring-0 execution of user pages */
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
     __asm__ volatile("fninit");
+
+    /* Seed the generator from the TSC and its own address, then stir it a
+     * few times so the first output is not a fixed function of the clock. */
+    rng_state = splitmix64(cpu_rdtsc() ^ (uint64_t)(uintptr_t)&rng_state);
+    for (int i = 0; i < 8; i++) rng_state = splitmix64(rng_state + cpu_rdtsc());
 
     gdt_init();
     idt_init();

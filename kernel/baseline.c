@@ -12,6 +12,7 @@
 #include "block.h"
 #include "net.h"
 #include "platform.h"
+#include "paging.h"
 
 static const baseline_target_t targets[BASELINE_MAX_TARGETS] = {
     { "firmware",   "boot handoff",          "Multiboot 1 or 2",                  BASELINE_REQUIRED },
@@ -95,8 +96,17 @@ int baseline_measure(baseline_result_t *out, int max) {
         put(&out[n++], &targets[1], long_ok, d);
     }
     if (n < max) {
-        ksnprintf(d, sizeof d, "EFER.NXE=%u", nx ? 1 : 0);
-        put(&out[n++], &targets[2], nx, d);
+        /* NX set in EFER is only half the promise: the kernel's own pages
+         * must carry the permissions the linker segments ask for. */
+        extern char _kernel_text_start[], _kernel_rodata_start[], _kernel_data_start[];
+        uint64_t pt = paging_query((uint64_t)(uintptr_t)_kernel_text_start + 64);
+        uint64_t pr = paging_query((uint64_t)(uintptr_t)_kernel_rodata_start + 64);
+        uint64_t pd = paging_query((uint64_t)(uintptr_t)_kernel_data_start + 64);
+        bool wx = (pt & PTE_PRESENT) && !(pt & PTE_WRITE) &&
+                  (pr & PTE_NX) && (pd & PTE_WRITE) && (pd & PTE_NX);
+        ksnprintf(d, sizeof d, "EFER.NXE=%u kernel text %s", nx ? 1 : 0,
+                  wx ? "R-X, data NX" : "permissions wrong");
+        put(&out[n++], &targets[2], nx && wx, d);
     }
     if (n < max) {
         ksnprintf(d, sizeof d, "CR0.WP=%u", wp ? 1 : 0);
@@ -150,13 +160,16 @@ int baseline_measure(baseline_result_t *out, int max) {
         put(&out[n++], &targets[10], net_ready(), d);
     }
     if (n < max) {
+        bool smep_on = smep && (cr4 & (1ULL << 20)) != 0;
         if (smep && smap)
-            ksnprintf(d, sizeof d, "SMEP and SMAP offered");
+            ksnprintf(d, sizeof d, "SMEP and SMAP offered, SMEP %s",
+                      smep_on ? "on" : "OFF");
         else if (p->has_smep || p->has_smap)
-            ksnprintf(d, sizeof d, "%s offered", p->has_smep ? "SMEP" : "SMAP");
+            ksnprintf(d, sizeof d, "%s offered%s", p->has_smep ? "SMEP" : "SMAP",
+                      smep ? (smep_on ? ", CR4.SMEP on" : ", CR4.SMEP OFF") : "");
         else
             ksnprintf(d, sizeof d, "not offered by this CPU");
-        put(&out[n++], &targets[11], smep && smap, d);
+        put(&out[n++], &targets[11], smep && smap && smep_on, d);
     }
     return n;
 }

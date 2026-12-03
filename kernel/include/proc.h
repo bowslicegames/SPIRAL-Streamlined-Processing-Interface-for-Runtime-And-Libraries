@@ -108,6 +108,7 @@ void proc_user_kill(regs_t *r) __attribute__((noreturn));
 /* user address space */
 int      user_protect(uint64_t va, size_t len, uint64_t flags);
 int      user_ensure(uint64_t va, size_t len, uint64_t flags);
+int      user_unmap(uint64_t va, size_t len);
 bool     user_range_ok(uint64_t va, size_t len);
 bool     user_range_writable(uint64_t va, size_t len);
 int      user_copy_to(uint64_t va, const void *src, size_t len);
@@ -116,6 +117,7 @@ int      user_image_write(uint64_t va, const void *src, size_t len);
 int      user_image_zero(uint64_t va, size_t len);
 void     user_reset(void);
 bool     user_space_selftest(void);
+bool     user_unmap_selftest(void);
 uint64_t user_setup_unix_stack(int argc, char **argv, uint64_t entry, const char *extra);
 void     user_flush_tlb(void);
 
@@ -135,5 +137,7 @@ long win32_syscall(uint64_t id, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
 
 void syscall_set_trace(bool on);
 bool syscall_get_trace(void);
+/* True once per sched_yield request; consumed by syscall_dispatch_frame. */
+bool syscall_take_yield(void);
 
 #endif

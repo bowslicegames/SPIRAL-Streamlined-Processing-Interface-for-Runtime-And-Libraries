@@ -17,6 +17,8 @@ static int next_pid = 100;
 uint64_t syscall_saved_rip, syscall_saved_rsp;
 uint64_t syscall_saved_rbx, syscall_saved_rbp;
 uint64_t syscall_saved_r12, syscall_saved_r13, syscall_saved_r14, syscall_saved_r15;
+uint64_t syscall_saved_rdi, syscall_saved_rsi, syscall_saved_rdx;
+uint64_t syscall_saved_r8, syscall_saved_r9, syscall_saved_r10;
 /* Set on every process activation; isr.S uses these to give each process its
  * own syscall stack and saved user RSP slot. */
 uint64_t syscall_stack_ptr;
@@ -48,6 +50,11 @@ static addrspace_t *current_as;
 static uint64_t *kernel_pml4;
 static uint64_t *kernel_pd;
 static uint64_t kernel_cr3;
+/* PD entries 0..511 of the low 1 GiB that the kernel itself owns: the 2 MiB
+ * identity pages and, since W^X, the 4 KiB page tables that split the kernel
+ * image.  User mappings must never allocate a page table there, and process
+ * teardown must never free the kernel's tables. */
+static bool kernel_pd_owned[512];
 
 /* ------------------------------------------------------- page table walk */
 
@@ -75,6 +82,9 @@ static uint64_t *pt_for(uint64_t va, bool create) {
     uint64_t *pd = (uint64_t *)(pdpt[i3] & PTE_ADDR_MASK);
     size_t i2 = (va >> 21) & 0x1FF;
     if (pd[i2] & 0x80) return NULL; /* 2 MiB page: not user territory */
+    /* A kernel-owned 4 KiB page table (the W^X split image) is not user
+     * territory either: writing its entries would unmap the kernel. */
+    if (i3 == 0 && kernel_pd_owned[i2]) return NULL;
     if (!(pd[i2] & 1)) {
         if (!create) return NULL;
         uint64_t *t = page_alloc();
@@ -142,6 +152,33 @@ int user_protect(uint64_t va, size_t len, uint64_t flags) {
         if (flags & UPROT_WRITE) nf |= 0x2;
         if (!(flags & UPROT_EXEC)) nf |= (1ULL << 63);
         *pte = nf;
+    }
+    user_flush_tlb();
+    return 0;
+}
+
+/* munmap: drop the PTEs and give the frames back.  Tables stay allocated for
+ * the process lifetime, so a later mmap at the same address reuses them. */
+int user_unmap(uint64_t va, size_t len) {
+    if (!current_as) return -ENOMEM;
+    if (!len) return 0;
+    if (va + len < va) return -EINVAL;
+    uint64_t start = ALIGN_DOWN(va, PAGE_SIZE);
+    uint64_t end = ALIGN_UP(va + len, PAGE_SIZE);
+    if (start < USER_BASE || end > USER_LIMIT) return -EINVAL;
+
+    for (uint64_t p = start; p < end; p += PAGE_SIZE) {
+        uint64_t *pte = pte_for(p, false);
+        if (!pte || !(*pte & 1)) continue;
+        uint64_t pa = *pte & PTE_ADDR_MASK;
+        *pte = 0;
+        for (int i = 0; i < current_as->nmaps; i++) {
+            if (current_as->maps[i].va != p || current_as->maps[i].pa != pa) continue;
+            current_as->maps[i] = current_as->maps[current_as->nmaps - 1];
+            current_as->nmaps--;
+            page_free((void *)(uintptr_t)pa);
+            break;
+        }
     }
     user_flush_tlb();
     return 0;
@@ -288,6 +325,7 @@ static void user_release_tables(addrspace_t *as) {
             uint64_t *pd = (uint64_t *)(pdpt[i3] & PTE_ADDR_MASK);
             for (int i2 = 0; i2 < 512; i2++) {
                 if (!(pd[i2] & 1) || (pd[i2] & 0x80)) continue;
+                if (i3 == 0 && kernel_pd_owned[i2]) continue;  /* kernel table */
                 page_free((void *)(pd[i2] & PTE_ADDR_MASK));
                 pd[i2] = 0;
             }
@@ -328,6 +366,26 @@ void user_reset(void) {
 }
 
 #ifdef SPIRAL_SELFTEST
+/* munmap must drop the mapping and return its frames, and the address space
+ * teardown must still balance afterwards. */
+bool user_unmap_selftest(void) {
+    user_reset();
+    uint64_t before = 0, after = 0;
+    page_stats(&before, NULL);
+    addrspace_t *a = user_space_create();
+    if (!a) return false;
+    user_space_activate(a);
+    bool ok = user_ensure(0x60000000ULL, 8 * PAGE_SIZE, UPROT_READ | UPROT_WRITE) == 0;
+    ok = ok && user_range_ok(0x60000000ULL, 8 * PAGE_SIZE);
+    ok = ok && user_range_writable(0x60000000ULL, 8 * PAGE_SIZE);
+    ok = ok && user_unmap(0x60000000ULL, 8 * PAGE_SIZE) == 0;
+    ok = ok && !user_range_ok(0x60000000ULL, 8 * PAGE_SIZE);
+    user_space_destroy(a);
+    page_stats(&after, NULL);
+    user_reset();
+    return ok && after == before;
+}
+
 bool user_space_selftest(void) {
     user_reset();
     uint64_t base_cr3 = kernel_cr3;
@@ -454,6 +512,8 @@ void proc_init(void) {
     kernel_pml4 = (uint64_t *)(kernel_cr3 & PTE_ADDR_MASK);
     uint64_t *kernel_pdpt = (uint64_t *)(kernel_pml4[0] & PTE_ADDR_MASK);
     kernel_pd = (uint64_t *)(kernel_pdpt[0] & PTE_ADDR_MASK);
+    for (int i = 0; i < 512; i++)
+        kernel_pd_owned[i] = (kernel_pd[i] & 1) != 0;
 }
 
 /* Restart path for the "personas" section: drop every user address space
@@ -640,19 +700,35 @@ int proc_fork(void) {
     c->tf.rflags = 0x202;
     c->tf.cs = 0x23;
     c->tf.ss = 0x1b;
-    c->tf.rax = 0;
+    c->tf.rax = 0;                 /* fork returns 0 in the child */
     c->tf.rbx = syscall_saved_rbx;
     c->tf.rbp = syscall_saved_rbp;
     c->tf.r12 = syscall_saved_r12;
     c->tf.r13 = syscall_saved_r13;
     c->tf.r14 = syscall_saved_r14;
     c->tf.r15 = syscall_saved_r15;
+    /* Syscall-clobbered registers are caller-saved, but the child resumes as
+     * if fork() returned, so it must see the parent's other registers. */
+    c->tf.rdi = syscall_saved_rdi;
+    c->tf.rsi = syscall_saved_rsi;
+    c->tf.rdx = syscall_saved_rdx;
+    c->tf.r8 = syscall_saved_r8;
+    c->tf.r9 = syscall_saved_r9;
+    c->tf.r10 = syscall_saved_r10;
     return c->pid;
 }
 
 static void proc_free_slot(proc_t *p) {
     if (!p) return;
     proc_close_sockets(p);
+    /* The slot is about to lose the pointer, so the address space has to be
+     * released here; otherwise every reaped child leaked its page tables and
+     * data pages until the frame allocator was empty.  The running process's
+     * own space is released by the exit path. */
+    if (p->as && p != current_proc) {
+        user_space_destroy(p->as);
+        p->as = NULL;
+    }
     memset(p, 0, sizeof *p);
     for (int fd = 0; fd < 16; fd++) p->fd_sock[fd] = -1;
     p->state = PROC_FREE;
@@ -867,6 +943,30 @@ typedef struct {
     uint64_t r15, r14, r13, r12, rbp, rbx, r10, r9, r8, rdx, rsi, rdi, rflags, rip, nr;
 } scframe_t;
 
+/* Turn the current syscall frame into a saved process frame and run another
+ * process.  Used by sched_yield: the yielding process later resumes straight
+ * into ring 3 with the syscall's return value in rax. */
+static bool syscall_yield(scframe_t *f, uint64_t user_rsp) {
+    proc_t *p = current_proc;
+    proc_t *next = p ? proc_next_ready() : NULL;
+    if (!p || !next) return false;
+
+    regs_t tf;
+    memset(&tf, 0, sizeof tf);
+    tf.r15 = f->r15; tf.r14 = f->r14; tf.r13 = f->r13; tf.r12 = f->r12;
+    tf.r11 = f->rflags; tf.r10 = f->r10; tf.r9 = f->r9; tf.r8 = f->r8;
+    tf.rbp = f->rbp; tf.rdi = f->rdi; tf.rsi = f->rsi; tf.rdx = f->rdx;
+    tf.rcx = f->rip; tf.rbx = f->rbx; tf.rax = f->nr;
+    tf.rip = f->rip; tf.cs = 0x23; tf.rflags = f->rflags | 0x200;
+    tf.rsp = user_rsp; tf.ss = 0x1b;
+
+    p->tf = tf;
+    p->state = PROC_READY;
+    next->state = PROC_RUNNING;
+    proc_activate(next);
+    arch_resume(&next->tf);
+}
+
 void syscall_dispatch_frame(scframe_t *f, uint64_t user_rsp) {
     syscall_saved_rip = f->rip;
     syscall_saved_rsp = user_rsp;
@@ -876,9 +976,17 @@ void syscall_dispatch_frame(scframe_t *f, uint64_t user_rsp) {
     syscall_saved_r13 = f->r13;
     syscall_saved_r14 = f->r14;
     syscall_saved_r15 = f->r15;
+    syscall_saved_rdi = f->rdi;
+    syscall_saved_rsi = f->rsi;
+    syscall_saved_rdx = f->rdx;
+    syscall_saved_r8 = f->r8;
+    syscall_saved_r9 = f->r9;
+    syscall_saved_r10 = f->r10;
 
     long ret = syscall_exec(f->nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->nr = (uint64_t)ret;
+    if (syscall_take_yield())
+        syscall_yield(f, user_rsp);
 }
 
 long syscall_exec(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,

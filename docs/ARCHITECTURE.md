@@ -281,12 +281,14 @@ the network stack's parsers and socket table, the desktop and its window
 state, the desktop's own framebuffer/taskbar/Files/editor/launcher/on-screen-
 keyboard checks, a preemptive fork pair that must interleave, a per-process
 FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
-`wait4` with exit status, cooperative kernel-thread scheduling, IPv6 loopback/
+`wait4` with exit status, kernel W^X page permissions, SMEP, entropy quality,
+`munmap`/address-space reclamation, kernel-thread slot reuse, descriptor
+offsets/`O_APPEND`/`getrandom` through `run /bin/fsio`, IPv6 loopback/
 link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
 frames, USB HID translation/enumeration (report delivery when scripted
 input is present), and a final heap consistency check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs
 spiral-vm with its test-exit port and `--usb-keys`, and checks for
-`SELFTEST: PASS 61/61`.
+`SELFTEST: PASS 67/67`.
 
 ## 10. Display, input and restartable sections
 

@@ -1,8 +1,19 @@
 /* Spiral stage-1 bootloader image.
  * A 32-bit Multiboot ELF so QEMU -kernel, GRUB and firmware can load it.
  * The 64-bit kernel is embedded as the .kernel64 blob.
+ *
+ * Two program headers keep the code segment non-writable: the previous
+ * single-segment layout made ld flag the image as having an RWX LOAD segment.
+ * Firmware and GRUB only read these segments, so this is the loader contract
+ * the stage-1 image actually needs.
  */
 ENTRY(_start)
+
+PHDRS
+{
+    stage1_text PT_LOAD FLAGS(5);   /* PF_R | PF_X */
+    stage1_data PT_LOAD FLAGS(6);   /* PF_R | PF_W */
+}
 
 SECTIONS
 {
@@ -10,35 +21,36 @@ SECTIONS
 
     .multiboot : {
         KEEP(*(.multiboot))
-    }
+    } :stage1_text
 
     /* Multiboot 2 lives in the first 32 KiB of the image, beside the
      * Multiboot 1 header, so both loaders can find their header. */
     .multiboot2 : {
         KEEP(*(.multiboot2))
-    }
-
-    .mbcopy : {
-        *(.mbcopy)
-    }
+    } :stage1_text
 
     .text : ALIGN(16) {
         *(.text .text.*)
-    }
+    } :stage1_text
 
     .rodata : ALIGN(16) {
         *(.rodata .rodata.*)
-    }
+    } :stage1_text
 
     .data : ALIGN(16) {
         *(.data .data.*)
         *(.kernel64)
-    }
+    } :stage1_data
+
+    /* Boot-information copies are NOBITS and belong with the writable data. */
+    .mbcopy : {
+        *(.mbcopy)
+    } :stage1_data
 
     .bss : ALIGN(4096) {
         *(COMMON)
         *(.bss .bss.*)
-    }
+    } :stage1_data
 
     _stage1_end = .;
 

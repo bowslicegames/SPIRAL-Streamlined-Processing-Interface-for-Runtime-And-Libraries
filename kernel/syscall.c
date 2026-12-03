@@ -117,6 +117,44 @@ static long write_common(stream_t *out, uint64_t buf, uint64_t count) {
     return stream_write(out, (const void *)buf, count);
 }
 
+/* write(2) for every descriptor class.  Files use the descriptor's own offset
+ * (and append when opened with O_APPEND), sockets go through the network
+ * stack and fds 1/2 go to the process streams.  writev shares this path, so a
+ * descriptor means the same thing in both calls. */
+static long write_fd(int fd, uint64_t buf, uint64_t count) {
+    proc_t *p = current_proc;
+    if (!count) return 0;
+    if (fd == 1 || fd == 2)
+        return write_common(fd == 1 ? p->out : p->err, buf, count);
+    int sid = sock_fd_id(fd);
+    if (sid >= 0) {
+        if (!user_range_ok(buf, count)) return -EFAULT;
+        cpu_sti();
+        long n = net_send(sid, (const void *)buf, count);
+        cpu_cli();
+        return n < 0 ? -EAGAIN : n;
+    }
+    fs_node *f = fd_lookup(fd, NULL);
+    if (!f) return -EBADF;
+    if (!user_range_ok(buf, count)) return -EFAULT;
+    uint64_t off = fdtab[fd].off;
+    if (fdtab[fd].flags & 02000) off = f->size;   /* O_APPEND */
+    long n = fs_write(f, off, (const void *)buf, count);
+    if (n > 0) fdtab[fd].off = off + (uint64_t)n;
+    return n;
+}
+
+/* sched_yield is a real yield: the frame is saved like a preemption and the
+ * next ready process runs; proc.c performs the switch because it owns the
+ * register frame. */
+static bool yield_pending;
+
+bool syscall_take_yield(void) {
+    bool y = yield_pending;
+    yield_pending = false;
+    return y;
+}
+
 static void fill_stat(uint8_t *st, fs_node *n) {
     memset(st, 0, 144);
     if (!n) return;
@@ -171,24 +209,8 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         if (n > 0) fdtab[a0].off += (uint64_t)n;
         return n;
     }
-    case 1: { /* write */
-        if (a0 == 1) return write_common(p->out, a1, a2);
-        if (a0 == 2) return write_common(p->err, a1, a2);
-        int wsid = sock_fd_id((int)a0);
-        if (wsid >= 0) {
-            if (!user_range_ok(a1, a2)) return -EFAULT;
-            cpu_sti();
-            long n = net_send(wsid, (const void *)a1, a2);
-            cpu_cli();
-            return n < 0 ? -EAGAIN : n;
-        }
-        {
-            fs_node *f = fd_lookup((int)a0, NULL);
-            if (!f) return -EBADF;
-            if (!user_range_ok(a1, a2)) return -EFAULT;
-            return fs_write(f, f->size, (const void *)a1, a2);
-        }
-    }
+    case 1: /* write */
+        return write_fd((int)a0, a1, a2);
     case 3: { /* close */
         if (a0 < 3 || a0 >= 16) return -EBADF;
         fd_sync();
@@ -211,10 +233,18 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         uint8_t st[144];
         fs_node *n = NULL;
         if (nr == 5) {
-            if (a0 < 3) n = NULL;
-            else if (sock_fd_id((int)a0) >= 0) n = NULL;   /* socket: zeroed stat */
+            if (a0 < 3) {
+                /* stdin/stdout/stderr are character devices; a zeroed inode
+                 * would describe a regular empty file instead. */
+                memset(st, 0, sizeof st);
+                *(uint64_t *)(st + 8) = (uint64_t)a0 + 1;
+                *(uint64_t *)(st + 16) = 1;
+                *(uint32_t *)(st + 24) = 0020600u;   /* S_IFCHR | 0600 */
+                return user_copy_to(a2, st, sizeof st);
+            }
+            if (sock_fd_id((int)a0) >= 0) n = NULL;   /* socket: zeroed stat */
             else n = fd_lookup((int)a0, NULL);
-            if (!n && a0 >= 3 && sock_fd_id((int)a0) < 0) return -EBADF;
+            if (!n && sock_fd_id((int)a0) < 0) return -EBADF;
         } else {
             char path[256];
             if (copy_user_string(a1, path, sizeof path) < 0) return -EFAULT;
@@ -254,8 +284,8 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return user_protect(a0, a1, (a2 & 2 ? UPROT_WRITE : 0) | UPROT_READ |
                                         (a2 & 4 ? UPROT_EXEC : 0));
     }
-    case 11: /* munmap: pages stay reserved for the process lifetime */
-        return 0;
+    case 11: /* munmap: release the frames, keep the address-space bookkeeping */
+        return user_unmap(a0, a1);
     case 12: { /* brk */
         uint64_t want = a0;
         if (!want) return (long)p->brk;
@@ -268,15 +298,18 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         p->brk = want;
         return (long)p->brk;
     }
-    case 13: case 14: return 0;   /* rt_sigaction / rt_sigprocmask */
+    /* Signals are not implemented: refusing is honest, returning success
+     * would tell a program that installed a handler it will never run. */
+    case 13: case 14: return -ENOSYS;   /* rt_sigaction / rt_sigprocmask */
     case 16: return -ENOTTY;      /* ioctl */
-    case 20: { /* writev */
+    case 20: { /* writev: same descriptor semantics as write */
+        if (a2 > 1024) return -EINVAL;
         long total = 0;
         for (uint64_t i = 0; i < a2; i++) {
             uint64_t iov[2];
-            if (user_copy_from(iov, a1 + i * 16, 16) < 0) return -EFAULT;
-            long n = write_common(p->out, iov[0], iov[1]);
-            if (n < 0) return n;
+            if (user_copy_from(iov, a1 + i * 16, 16) < 0) return total ? total : -EFAULT;
+            long n = write_fd((int)a0, iov[0], iov[1]);
+            if (n < 0) return total ? total : n;
             total += n;
         }
         return total;
@@ -284,9 +317,14 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 21: { /* access */
         char path[256];
         if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
-        return fs_resolve(p->cwd, path) ? 0 : -ENOENT;
+        fs_node *n = fs_resolve(p->cwd, path);
+        if (!n) return -ENOENT;
+        /* One uid (root) owns everything, so the execute bit is the only mode
+         * that still distinguishes files. */
+        if ((a1 & 1) && n->type == FS_FILE && !(n->mode & 0111)) return -EACCES;
+        return 0;
     }
-    case 24: return 0; /* sched_yield */
+    case 24: yield_pending = true; return 0; /* sched_yield */
     case 35: { /* nanosleep */
         struct { int64_t sec, nsec; } ts;
         if (user_copy_from(&ts, a0, sizeof ts) < 0) return -EFAULT;
@@ -333,7 +371,7 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     }
     case 102: case 107: return 0; /* uid / euid */
     case 104: case 108: return 0; /* gid / egid */
-    case 110: return 1;           /* ppid */
+    case 110: return p->parent ? p->parent->pid : 0;   /* ppid */
     case 158: { /* arch_prctl */
         if (a0 == 0x1002) {
             p->fs_base = a1;
@@ -349,7 +387,7 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return -EINVAL;
     }
     case 186: return p->pid; /* gettid */
-    case 202: return 0;      /* futex: single-threaded */
+    case 202: return -ENOSYS; /* futex: no thread support, so no wakeups */
     case 218: return p->pid; /* set_tid_address */
     case 228: { /* clock_gettime */
         uint64_t ms = arch_ticks_ms();
@@ -369,7 +407,11 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         } else if (a2 & 01000) {
             fs_truncate(n);
         }
-        return fd_alloc(n, (int)a2);
+        {
+            int fd = fd_alloc(n, (int)a2);
+            if (fd >= 0 && (a2 & 02000)) fdtab[fd].off = n->size;  /* O_APPEND */
+            return fd;
+        }
     }
     case 41: { /* socket */
         if (a0 != 2) return -EINVAL;                 /* AF_INET */
@@ -486,16 +528,9 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return -ENOTCONN;
     }
     case 53: return -EOPNOTSUPP;   /* socketpair */
-    case 54: return 0;             /* setsockopt: accepted, no options modelled */
-    case 55: {                     /* getsockopt: report zeroes, length 4 */
-        if (a3 && a4 && user_range_writable(a3, 4)) {
-            uint32_t zero = 0;
-            user_copy_to(a3, &zero, 4);
-            uint32_t l = 4;
-            if (user_range_writable(a4, 4)) user_copy_to(a4, &l, 4);
-        }
-        return 0;
-    }
+    /* No socket option is modelled; claiming success would hide that. */
+    case 54: return -EOPNOTSUPP;   /* setsockopt */
+    case 55: return -EOPNOTSUPP;   /* getsockopt */
     case 2: { /* legacy open */
         char path[256];
         if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
@@ -509,19 +544,24 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         } else if (a1 & 01000) {
             fs_truncate(n);
         }
-        return fd_alloc(n, (int)a1);
-    }
-    case 318: { /* getrandom */
-        uint8_t tmp[64];
-        for (size_t i = 0; i < sizeof tmp; i += 8) {
-            uint64_t r = cpu_rdtsc() * 6364136223846793005ULL + (uint64_t)i;
-            memcpy(tmp + i, &r, 8);
+        {
+            int fd = fd_alloc(n, (int)a1);
+            if (fd >= 0 && (a1 & 02000)) fdtab[fd].off = n->size;  /* O_APPEND */
+            return fd;
         }
-        if (a1 > sizeof tmp) a1 = sizeof tmp;
-        return user_copy_to(a0, tmp, a1);
     }
-    case 334: return 0; /* rseq */
-    case 302: return 0; /* prlimit64 */
+    case 318: { /* getrandom: CPU generator when present, mixed either way */
+        if (!a1) return 0;
+        if (!a0 || !user_range_writable(a0, a1)) return -EFAULT;
+        uint8_t tmp[256];
+        size_t n = a1 > sizeof tmp ? sizeof tmp : (size_t)a1;
+        arch_random_bytes(tmp, n);
+        /* user_copy_to returns 0 on success; getrandom reports the count. */
+        if (user_copy_to(a0, tmp, n) < 0) return -EFAULT;
+        return (long)n;
+    }
+    case 334: return -ENOSYS; /* rseq: not implemented */
+    case 302: return -ENOSYS; /* prlimit64: no resource limits modelled */
     default: {
         if (nr < 512) {
             uint64_t bit = 1ULL << (nr % 64);

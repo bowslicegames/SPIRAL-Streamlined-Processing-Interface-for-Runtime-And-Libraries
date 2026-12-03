@@ -12,6 +12,7 @@
 #include "net6.h"
 #include "wifi.h"
 #include "baseline.h"
+#include "paging.h"
 #include "xhci.h"
 
 static int pass_count, fail_count;
@@ -81,6 +82,56 @@ static void test_frames(void) {
     check(ok, "page allocator", "zeroed frames, alloc/free cycle");
 }
 
+/* The kernel's own pages are part of W^X: the linker gives text, rodata and
+ * data different segments and paging.c splits the bootstrap 2 MiB pages so
+ * those permissions reach the hardware. */
+static void test_kernel_protection(void) {
+    extern char _kernel_text_start[], _kernel_rodata_start[], _kernel_data_start[];
+    uint64_t t = paging_query((uint64_t)(uintptr_t)_kernel_text_start + 64);
+    uint64_t r = paging_query((uint64_t)(uintptr_t)_kernel_rodata_start + 64);
+    uint64_t d = paging_query((uint64_t)(uintptr_t)_kernel_data_start + 64);
+    uint64_t b = paging_query((uint64_t)(uintptr_t)&pass_count);
+    bool tok = (t & PTE_PRESENT) && !(t & PTE_WRITE) && !(t & PTE_NX);
+    bool rok = (r & PTE_PRESENT) && !(r & PTE_WRITE) && (r & PTE_NX);
+    bool dok = (d & PTE_PRESENT) && (d & PTE_WRITE) && (d & PTE_NX);
+    bool bok = (b & PTE_PRESENT) && (b & PTE_WRITE) && (b & PTE_NX);
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    bool smep = arch_smep_enabled();
+    bool smep_ok = !smep || (cr4 & (1ULL << 20)) != 0;
+    char detail[128];
+    ksnprintf(detail, sizeof detail,
+              "text %s, rodata R+NX, data/bss RW+NX, SMEP %s",
+              tok ? "R-X" : "wrong",
+              smep ? ((cr4 & (1ULL << 20)) ? "on" : "OFF") : "not offered");
+    check(tok && rok && dok && bok && smep_ok,
+          "kernel W^X: page permissions", detail);
+}
+
+/* A generator that repeats, returns zero or produces a constant is broken;
+ * the exact source is reported so a TSC-only fallback is not mistaken for a
+ * hardware generator. */
+static void test_randomness(void) {
+    uint64_t v[16];
+    bool distinct = true, nonzero = false;
+    for (int i = 0; i < 16; i++) v[i] = arch_random_u64();
+    for (int i = 0; i < 16; i++) {
+        if (v[i]) nonzero = true;
+        for (int j = 0; j < i; j++) if (v[i] == v[j]) distinct = false;
+    }
+    uint8_t bytes[128];
+    arch_random_bytes(bytes, sizeof bytes);
+    bool seen[256] = { false };
+    int kinds = 0;
+    for (size_t i = 0; i < sizeof bytes; i++) {
+        if (!seen[bytes[i]]) { seen[bytes[i]] = true; kinds++; }
+    }
+    char detail[96];
+    ksnprintf(detail, sizeof detail, "%d distinct bytes/128, %s", kinds,
+              arch_random_source());
+    check(distinct && nonzero && kinds >= 64, "randomness source", detail);
+}
+
 int selftest_run(bool verbose) {
     pass_count = fail_count = 0;
     char out[8192];
@@ -89,6 +140,8 @@ int selftest_run(bool verbose) {
 
     test_heap();
     test_frames();
+    test_kernel_protection();
+    test_randomness();
     {
         /* The baseline is the contract the image promises a machine; the
          * self-test verifies both the target table and this machine. */
@@ -113,6 +166,8 @@ int selftest_run(bool verbose) {
 #ifdef SPIRAL_SELFTEST
     check(user_space_selftest(), "virtual memory: per-process spaces",
           "new CR3, user PTE, no inherited mappings, kernel CR3 restored");
+    check(user_unmap_selftest(), "virtual memory: munmap",
+          "mapping removed, frames returned, tables balanced");
 #endif
 
     fs_node *motd = fs_lookup("/etc/motd");
@@ -249,11 +304,34 @@ int selftest_run(bool verbose) {
     check(st == 0 && has(out, "C") && has(out, "W7"),
           "blocking wait4", "parent waits and receives child status 7");
 
+    /* Reaping a child used to memset its slot without releasing the address
+     * space, so every fork/exit/wait leaked its page tables and pages. */
+    {
+        uint64_t before = 0, after = 0;
+        page_stats(&before, NULL);
+        st = capture("run /bin/waitdemo", out, sizeof out);
+        page_stats(&after, NULL);
+        char detail[96];
+        ksnprintf(detail, sizeof detail, "%lu frames before, %lu after",
+                  (unsigned long)before, (unsigned long)after);
+        check(st == 0 && has(out, "W7") && after <= before + 2,
+              "process: address spaces reclaimed", detail);
+    }
+
+    st = capture("run /bin/fsio", out, sizeof out);
+    for (char *q = out; *q; q++) if (*q == '\n') *q = ' ';
+    out[96] = 0;
+    check(st == 0 && has(out, "FSIO OK"),
+          "syscalls: offsets, append, munmap, random",
+          out[0] ? out : "no output");
+
     int wait_status = 0;
     st = proc_wait(-1, &wait_status, true);
     check(st == -ECHILD, "wait4 WNOHANG", "no child returns -ECHILD");
 
     check(kthread_selftest(), "kernel threads", "two stacks yield, run and join");
+    check(kthread_reuse_selftest(), "kernel threads: slot reuse",
+          "3x KTHREAD_MAX sequential create/join");
     check(net6_selftest(), "IPv6 stack",
           "loopback, RS/RA/SLAAC, external ND/echo and UDP6");
     bool wifi_ok = wifi_selftest();

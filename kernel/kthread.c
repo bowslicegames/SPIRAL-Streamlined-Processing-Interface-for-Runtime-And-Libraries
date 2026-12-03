@@ -118,10 +118,23 @@ int kthread_create(kthread_fn fn, void *arg, const char *name) {
     return -ENOMEM;
 }
 
+/* Reaping frees the slot: without it every joined thread leaked a table entry
+ * and KTHREAD_MAX sequential joins exhausted the pool for the rest of the
+ * boot.  Only the bookkeeping is cleared; the stack belongs to nobody once
+ * the thread is done. */
+static void kthread_reap(kthread_t *t) {
+    if (!t) return;
+    t->state = KTHREAD_FREE;
+    t->id = 0;
+    t->fn = NULL;
+    t->arg = NULL;
+    t->name[0] = 0;
+}
+
 int kthread_join(int id) {
     kthread_t *t = kthread_get(id);
     if (!t) return -EINVAL;
-    if (t->state == KTHREAD_DONE) return 0;
+    if (t->state == KTHREAD_DONE) { kthread_reap(t); return 0; }
     if (current || host_active) return -EDEADLK;  /* no nested/concurrent join */
     if (t->state == KTHREAD_RUNNING) return -EDEADLK;
 
@@ -131,6 +144,7 @@ int kthread_join(int id) {
     if (cpu_saveland(&joiner) != 0) {
         /* The target's exit resumed this caller. */
         host_ctx = NULL;
+        if (t->state == KTHREAD_DONE) kthread_reap(t);
         return 0;
     }
     host_active = true;
@@ -173,6 +187,22 @@ static void kthread_test_worker(void *arg) {
         test_runs++;
         kthread_yield();
     }
+}
+
+static void kthread_reuse_worker(void *arg) { (void)arg; }
+
+/* Sequential create/join must not run out of slots. */
+bool kthread_reuse_selftest(void) {
+    kthread_reset();
+    bool ok = true;
+    for (int round = 0; round < 3 * KTHREAD_MAX && ok; round++) {
+        int id = kthread_create(kthread_reuse_worker, NULL, "kt-reuse");
+        if (id < 0) { ok = false; break; }
+        ok = kthread_join(id) == 0;
+    }
+    ok = ok && kthread_count() == 0;
+    kthread_reset();
+    return ok;
 }
 
 bool kthread_selftest(void) {

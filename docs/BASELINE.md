@@ -27,7 +27,8 @@ measures:
 | Boot time to shell | tens of seconds on typical hardware | **<= 3000 ms** | 110-155 ms |
 | Image / runtime footprint | ~20+ GiB installed | ~16 MiB heap + frames, no libc | 3988 KiB heap, 2048 frames |
 | Telemetry / account | telemetry and a Microsoft account | none: no network account is required | `nic none`, fully offline boot |
-| Kernel write protection | yes | **CR0.WP=1, W^X user mappings** | PASS after the baseline caught WP=0 |
+| Kernel write protection | yes | **CR0.WP=1, kernel text R-X + data NX** | PASS after the baseline caught WP=0 and the RWX kernel segment |
+| Supervisor access guard | SMEP + SMAP | **CR4.SMEP when offered** | SMEP on; SMAP stays off until every user copy has STAC/CLAC |
 | Power management | ACPI | ACPI S5 poweroff, reset | ACPI present, S5 works |
 
 The comparison is deliberately conservative: the baseline requires less RAM
@@ -91,14 +92,14 @@ therefore boots, and says `/home is volatile` instead of refusing to start.
 
 ```sh
 make vmm && make run      # boot on spiral-vm, type `baseline`/`platform`
-make test                 # 61/61 on spiral-vm, includes the baseline checks
+make test                 # 67/67 on spiral-vm, includes the baseline checks
 make test-storage         # two boots on a fresh AHCI disk (QEMU), persistence
 make test-net             # full network suite on e1000 (QEMU)
 make test-net-rtl         # the same suite on RTL8139 (QEMU)
 ```
 
 The base test machine is spiral-vm, this repository's own KVM loader, with
-256 MiB, one vCPU and no NIC: it boots in 110-155 ms, passes 61/61 and
+256 MiB, one vCPU and no NIC: it boots in 110-155 ms, passes 67/67 and
 supports IDE, the 8042 keyboard/mouse, an xHCI controller with USB HID
 keyboard/mouse, Bochs VBE and the ivshmem radio. QEMU
 8.2.2 remains the second machine for the e1000/RTL8139 network tests, the
@@ -121,5 +122,7 @@ booted and never claims a physical machine was validated.
   hotplug, USB storage, isochronous audio/video and USB boot are not
   implemented. The driver is tested against spiral-vm's xHCI model, not
   physical hardware.
-* SMEP/SMAP are reported as CPU capabilities when offered; enabling them is
-  part of the security work in `docs/IMPROVEMENTS.md`.
+* SMEP is enabled when CPUID offers it (and the self-test checks the real
+  CR4 bit); SMAP is still not enabled, because every kernel copy to or from a
+  user buffer would need STAC/CLAC around it. The `smep-smap` baseline target
+  reports the capability and the CR4 state.

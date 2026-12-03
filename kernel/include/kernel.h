@@ -12,7 +12,7 @@ typedef long off_t;
 
 #define SPIRAL_NAME    "Spiral OS"
 #define SPIRAL_SYSNAME "Spiral"
-#define SPIRAL_VERSION "1.0.4"
+#define SPIRAL_VERSION "1.0.5"
 #define SPIRAL_ARCH    "x86_64"
 
 #define PAGE_SIZE 4096ULL
@@ -178,6 +178,10 @@ uint64_t arch_read_cr3(void);
 void     arch_write_cr3(uint64_t value);
 uint64_t arch_user_stack_top(void);
 const char *cpu_brand(void);
+bool arch_smep_enabled(void);
+uint64_t arch_random_u64(void);
+void arch_random_bytes(void *dst, size_t n);
+const char *arch_random_source(void);
 
 /* Weak hooks implemented by later subsystems. */
 long syscall_exec(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,

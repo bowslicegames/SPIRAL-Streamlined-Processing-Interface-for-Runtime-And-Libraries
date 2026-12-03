@@ -1,9 +1,15 @@
-/* Spiral - on-demand MMIO window
+/* Spiral - kernel page tables: MMIO window and kernel W^X
  *
  * PAGING_WINDOW_BASE is in PML4 slot 320 and is never used by the kernel
  * image or by user space.  Each request is rounded out to 2 MiB pages so the
  * device window is one page-table operation, and the same physical range is
  * cached so a repeated probe (soft reboot) does not leak mappings.
+ *
+ * The bootstrap loader maps the kernel with 2 MiB pages that are writable and
+ * executable.  paging_protect_kernel() splits those pages and applies the
+ * linker's three permission classes, so code is R-X, rodata is R+NX and data,
+ * bss, heap and page arena are RW+NX.  CR0.WP is already set by arch_init(),
+ * so the permissions are enforced for the kernel itself, not just user space.
  */
 #include "paging.h"
 
@@ -20,6 +26,12 @@ static int map_count;
 static uint64_t next_offset;
 static uint64_t *win_pd;
 static uint64_t *win_pml4;
+
+/* Kernel section boundaries from linker64.ld. */
+extern char _kernel_text_start[], _kernel_text_end[];
+extern char _kernel_rodata_start[], _kernel_rodata_end[];
+extern char _kernel_data_start[], _kernel_data_end[];
+extern char _kernel64_end[];
 
 static uint64_t *pml4_current(void) {
     return (uint64_t *)(uintptr_t)(arch_read_cr3() & PTE_ADDR_MASK);
@@ -39,6 +51,96 @@ void paging_init(void) {
 }
 
 uint64_t paging_window_used(void) { return next_offset; }
+
+/* Flags of the entry that maps va, or 0 when it is not mapped.  Works through
+ * 1 GiB and 2 MiB leaves so callers never guess the table level. */
+uint64_t paging_query(uint64_t va) {
+    uint64_t *pml4 = pml4_current();
+    if (!pml4) return 0;
+    uint64_t e = pml4[(va >> 39) & 0x1FF];
+    if (!(e & PTE_PRESENT)) return 0;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(e & PTE_ADDR_MASK);
+    e = pdpt[(va >> 30) & 0x1FF];
+    if (!(e & PTE_PRESENT)) return 0;
+    if (e & PTE_HUGE) return e;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(e & PTE_ADDR_MASK);
+    e = pd[(va >> 21) & 0x1FF];
+    if (!(e & PTE_PRESENT)) return 0;
+    if (e & PTE_HUGE) return e;
+    uint64_t *pt = (uint64_t *)(uintptr_t)(e & PTE_ADDR_MASK);
+    return pt[(va >> 12) & 0x1FF];
+}
+
+static bool kernel_page_flags(uint64_t pa, uint64_t *out) {
+    uint64_t text_start = (uint64_t)(uintptr_t)_kernel_text_start;
+    uint64_t text_end = (uint64_t)(uintptr_t)_kernel_text_end;
+    uint64_t ro_start = (uint64_t)(uintptr_t)_kernel_rodata_start;
+    uint64_t ro_end = (uint64_t)(uintptr_t)_kernel_rodata_end;
+
+    uint64_t f = PTE_PRESENT;
+    if (pa >= text_start && pa < text_end) {
+        /* executable, read-only */
+        f |= 0;
+    } else if (pa >= ro_start && pa < ro_end) {
+        f |= PTE_NX;                        /* read-only data */
+    } else {
+        f |= PTE_WRITE | PTE_NX;            /* data, bss, heap, page arena */
+    }
+    *out = f;
+    return true;
+}
+
+void paging_protect_kernel(void) {
+    uint64_t *pml4 = pml4_current();
+    if (!pml4) return;
+    if (!(pml4[0] & PTE_PRESENT)) return;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4[0] & PTE_ADDR_MASK);
+    if (!(pdpt[0] & PTE_PRESENT) || (pdpt[0] & PTE_HUGE)) return;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[0] & PTE_ADDR_MASK);
+
+    uint64_t kstart = ALIGN_DOWN((uint64_t)(uintptr_t)_kernel_text_start, 0x200000ULL);
+    uint64_t kend = ALIGN_UP((uint64_t)(uintptr_t)_kernel64_end, 0x200000ULL);
+
+    /* 4 KiB pages across the whole image: text, rodata and data share the
+     * first 2 MiB page, so only a finer split can give them different
+     * permissions. */
+    for (uint64_t base = kstart; base < kend; base += 0x200000ULL) {
+        size_t i2 = (base >> 21) & 0x1FF;
+        uint64_t *pt = NULL;
+        if (pd[i2] & PTE_HUGE) {
+            pt = page_alloc();
+            if (!pt) {
+                /* Out of frames: leave the 2 MiB mapping alone rather than
+                 * removing access to the running kernel.  The caller reports
+                 * the reduced protection. */
+                continue;
+            }
+            memset(pt, 0, PAGE_SIZE);
+            pd[i2] = (uint64_t)(uintptr_t)pt | PTE_PRESENT | PTE_WRITE;
+        } else if (pd[i2] & PTE_PRESENT) {
+            pt = (uint64_t *)(uintptr_t)(pd[i2] & PTE_ADDR_MASK);
+        } else {
+            continue;
+        }
+        for (int i = 0; i < 512; i++) {
+            uint64_t pa = base + (uint64_t)i * PAGE_SIZE;
+            if (pa >= (uint64_t)(uintptr_t)_kernel64_end) break;
+            uint64_t f = 0;
+            kernel_page_flags(pa, &f);
+            pt[i] = f | (pa & PTE_ADDR_MASK);
+        }
+    }
+
+    /* Everything else the bootstrap identity map still covers is data: the
+     * stage-1 image and the VGA hole are never executed once long mode runs. */
+    for (size_t i2 = 0; i2 < 32; i2++) {
+        uint64_t base = (uint64_t)i2 * 0x200000ULL;
+        if (base >= kstart && base < kend) continue;
+        if (!(pd[i2] & PTE_PRESENT)) continue;
+        pd[i2] |= PTE_NX;
+    }
+    paging_flush();
+}
 
 static bool protect_range(uint64_t phys, uint64_t virt, uint64_t pages) {
     for (uint64_t i = 0; i < pages; i++) {

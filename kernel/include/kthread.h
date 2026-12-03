@@ -32,6 +32,7 @@ int  kthread_self(void);
 int  kthread_count(void);
 void kthread_reset(void);
 bool kthread_selftest(void);
+bool kthread_reuse_selftest(void);
 
 /* Called by the assembly entry stub. */
 void kthread_body(kthread_fn fn, void *arg);
