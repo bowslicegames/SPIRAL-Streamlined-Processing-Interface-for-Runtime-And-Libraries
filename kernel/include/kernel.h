@@ -261,6 +261,10 @@ bool input_ready(void);               /* the 8042 answered during the last init 
 void input_shutdown(void);            /* quiesce for a soft reboot of the section */
 void input_poll_touch(void);
 void input_push_event(int type, char ch);
+bool input_caps_lock(void);
+void input_toggle_caps(void);
+bool input_num_lock(void);
+void input_toggle_num(void);
 bool input_poll_event(in_event *ev);
 in_event input_get(void);
 void keyboard_irq(void);
@@ -270,6 +274,7 @@ bool input_ctrl_c_pending(void);
 void input_clear_ctrl_c(void);
 
 /* pointer (mouse, touchscreen, tablet) */
+void input_pointer_report(int dx, int dy, uint8_t buttons);
 bool input_poll_pointer(in_pointer *out);
 void input_pointer_state(in_pointer *out);
 void input_pointer_center(void);

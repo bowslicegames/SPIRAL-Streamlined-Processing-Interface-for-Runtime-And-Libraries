@@ -1,4 +1,4 @@
-# Spiral improvements: the 31-section manifest
+# Spiral improvements: the 32-section manifest
 
 This is the working list behind "make Spiral better than Windows". The original
 31-item list was given in an earlier conversation and was not stored in this
@@ -84,8 +84,10 @@ already in the baseline.
 
 ## Input, display and desktop
 
-19. **PS/2 keyboard and mouse — done.** Polled 8042 input with scan-set
-    translation, wheel and buttons (`kernel/input.c`).
+19. **Keyboard and mouse — done.** Polled 8042 PS/2 input with scan-set
+    translation, wheel and buttons (`kernel/input.c`), plus USB HID boot
+    keyboards and mice behind xHCI on machines without a working 8042
+    (`kernel/xhci.c`).
 20. **Touch — done.** Absolute pointer reports are consumed as touch/tap/long
     press events (`kernel/input.c`).
 21. **Framebuffer desktop — done.** A compositor with windows, terminal,
@@ -135,9 +137,15 @@ already in the baseline.
     network operations; a blocking connect does not service inbound HTTP
     (`net_connecting`).
 
+32. **USB HID input over xHCI — done.** PCI discovery, controller reset,
+    command/event rings, slot addressing, control transfers, boot-protocol
+    HID reports for a keyboard and a mouse, and endpoint re-arming
+    (`kernel/xhci.c`). spiral-vm models the controller so `make test` runs
+    the whole path; physical USB hardware and hubs are still untested.
+
 ## What is deliberately not on the list
 
 SMP scheduling, a real WiFi radio driver, physical UEFI/Secure Boot and USB
-boot, USB storage, audio and an installer are not claimed as complete. They are the next
+boot, USB storage and hubs, audio and an installer are not claimed as complete. They are the next
 sections to add on top of the baseline in `docs/BASELINE.md`; the boot line and
 `baseline` command report their absence rather than hiding it.

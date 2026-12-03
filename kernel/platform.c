@@ -12,6 +12,7 @@
 #include "pci.h"
 #include "block.h"
 #include "paging.h"
+#include "xhci.h"
 
 static platform_info_t pi;
 
@@ -145,6 +146,14 @@ void platform_summary(stream_t *out) {
                   block_count() ? "" : " (IDE, AHCI and NVMe probed)");
     stream_printf(out, "  display %s\n",
                   pi.framebuffer ? "linear framebuffer" : "text console only");
+    {
+        const xhci_info_t *u = xhci_info();
+        if (u->present)
+            stream_printf(out, "  usb     %s, %d HID device(s) on %d root port(s)\n",
+                          u->version, u->devices, u->ports);
+        else
+            stream_printf(out, "  usb     no xHCI controller\n");
+    }
     stream_printf(out, "  cpu flags %s%s%s%s%s\n",
                   pi.has_msr ? "msr " : "", pi.has_apic ? "apic " : "",
                   pi.has_nx ? "nx " : "", pi.has_smep ? "smep " : "",

@@ -40,9 +40,10 @@ replicate:
 * **Drivers.** Spiral supports the standard x86_64 machine the boot loader,
   ACPI and PCI report: ACPI power management (S5 and reset), PCI legacy or
   ECAM configuration, IDE/ATA, AHCI/SATA and NVMe disks behind one block
-  interface, PS/2 keyboard and mouse, a linear framebuffer (Multiboot or Bochs
-  VBE), an e1000-compatible NIC and a COM2 touch digitizer. There is no USB,
-  GPU, Wi-Fi radio, audio, TPM or SMP bring-up. QEMU is the test machine,
+  interface, PS/2 keyboard and mouse, xHCI USB HID keyboards and mice, a
+  linear framebuffer (Multiboot or Bochs VBE), an e1000-compatible NIC and a
+  COM2 touch digitizer. There is no GPU, Wi-Fi radio, audio, TPM, USB storage
+  or SMP bring-up, and USB hubs are not supported. QEMU is the test machine,
   not a requirement: the same paths are standard chipset interfaces.
 * **Ecosystems.** No full browser engine (the built-in Browser renders text
   only), office suites, games, container runtimes or app stores. `app install` copies one self-contained runnable binary at a
@@ -227,7 +228,7 @@ Recorded because they shaped the design:
 4. ARM64 execution mode (iOS/Android native), or an AOT/JIT bridge.
 5. HTTPS/TLS, full IPv6 routing and a graphics stack.
 6. A capability-based security model with verified boot.
-7. Drivers: AHCI/NVMe, USB HID, virtio-net, framebuffer.
+7. Drivers: virtio-net, physical Wi-Fi, audio, GPU and USB storage/hubs.
 
 Each item is a project of its own. The current system is the foundation: a
 kernel small enough to understand end-to-end, with four working personalities

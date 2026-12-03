@@ -117,10 +117,20 @@ static uint64_t bar_size_of(uint8_t bus, uint8_t dev, uint8_t fn, int bar,
     }
     cfg_write32(bus, dev, fn, off, raw);
 
-    uint64_t mask = low_mask & (is_io ? ~0x3u : ~0xFu);
-    if (wide) mask |= (uint64_t)high_mask << 32;
-    if (!mask) return 0;
-    uint64_t size = ~mask + 1;
+    /* A 32-bit BAR's size is a 32-bit value: sign-extending its complement
+     * into a uint64_t would turn 0xFFFF0000 into ~0xFFFF0000 + 1, i.e.
+     * 0xFFFFFFFF00010000, and the window check would then refuse the map. */
+    uint64_t size;
+    if (wide) {
+        uint64_t mask = ((uint64_t)low_mask | ((uint64_t)high_mask << 32)) &
+                        (is_io ? ~0x3ULL : ~0xFULL);
+        if (!mask) return 0;
+        size = ~mask + 1;
+    } else {
+        uint32_t mask = low_mask & (is_io ? ~0x3u : ~0xFu);
+        if (!mask) return 0;
+        size = (uint32_t)(~mask + 1);
+    }
     if (!is_io) size &= ~0xFULL;
     if (phys) *phys = base;
     if (is_64) *is_64 = wide;

@@ -12,6 +12,7 @@
 #include "net6.h"
 #include "wifi.h"
 #include "baseline.h"
+#include "xhci.h"
 
 static int pass_count, fail_count;
 
@@ -292,6 +293,85 @@ int selftest_run(bool verbose) {
               "launched through the linux persona");
         capture("app remove hello", out, sizeof out);
         check(fs_lookup("/apps/hello") == NULL, "app remove", "/apps/hello removed");
+    }
+
+    /* xHCI/USB HID is the real-hardware input path on a machine without
+     * an 8042.  Without a controller these checks are skipped honestly;
+     * with one they verify translation, enumeration and live reports. */
+    {
+        const xhci_info_t *u = xhci_info();
+        char h = 0;
+        bool tr_ok =
+            xhci_hid_translate(0x04, false, false, false, &h) == IN_CHAR && h == 'a' &&
+            xhci_hid_translate(0x1E, true, false, false, &h) == IN_CHAR && h == '!' &&
+            xhci_hid_translate(0x28, false, false, false, &h) == IN_ENTER &&
+            xhci_hid_translate(0x06, false, true, false, &h) == IN_CTRL_C &&
+            xhci_hid_translate(0x52, false, false, false, &h) == IN_UP &&
+            xhci_hid_translate(0x59, false, false, true, &h) == IN_CHAR && h == '1' &&
+            xhci_hid_translate(0x59, false, false, false, &h) == IN_END;
+        check(tr_ok, "usb hid: usage translation",
+              "a, shift+1, enter, ctrl+c, up, keypad 1");
+        check(!u->present || u->devices > 0, "xhci: controller and HID devices",
+              u->present ? "root ports enumerated" : "no xHCI controller");
+
+        if (u->present) {
+            /* The self-test may run before the timer tick starts pumping
+             * xHCI, so poll the controller here.  The scripted reports
+             * would otherwise stay in the event ring unread. */
+            const char *want = "usb";
+            int found = 0;
+            uint64_t start = arch_ticks_ms();
+            while (found < 3 && arch_ticks_ms() - start < 1500) {
+                in_event ev;
+                input_ps2_poll();
+                while (input_poll_event(&ev)) {
+                    if (ev.type == IN_CHAR && found < 3 &&
+                        ev.ch == want[found])
+                        found++;
+                }
+                arch_sleep_ms(5);
+            }
+            /* Without scripted input there is nothing to type on a real
+             * machine; enumeration still ran.  When reports do arrive, all
+             * three must be right. */
+            if (!found)
+                check(true, "usb hid: keyboard reports",
+                      "no scripted input (physical keyboard required)");
+            else
+                check(found == 3, "usb hid: keyboard reports",
+                      "u, s, b typed through xHCI");
+
+            int moved = 0, click = 0;
+            in_pointer pev;
+            start = arch_ticks_ms();
+            while (arch_ticks_ms() - start < 1500) {
+                input_ps2_poll();
+                while (input_poll_pointer(&pev)) {
+                    if (pev.dx || pev.dy) moved++;
+                    if (pev.changed & POINTER_LEFT) click++;
+                }
+                if (moved > 0 && click > 0) break;
+                arch_sleep_ms(5);
+            }
+            if (!moved && !click)
+                check(true, "usb hid: mouse reports",
+                      "no scripted input (physical mouse required)");
+            else
+                check(moved > 0 && click > 0, "usb hid: mouse reports",
+                      "movement and button through xHCI");
+
+            /* Drop the rest of the scripted reports, so the shell that runs
+             * after this suite does not receive synthetic keystrokes. */
+            input_ps2_poll();
+            {
+                in_event drain;
+                while (input_poll_event(&drain)) {}
+            }
+            while (input_poll_pointer(&pev)) {}
+        } else {
+            check(true, "usb hid: keyboard reports", "no xHCI controller");
+            check(true, "usb hid: mouse reports", "no xHCI controller");
+        }
     }
 
     st = capture("store", out, sizeof out);

@@ -4,7 +4,7 @@
 shell, and a set of personality layers that run foreign binaries in ring 3.**
 
 The measured hardware baseline and the Windows comparison are in
-[docs/BASELINE.md](docs/BASELINE.md); the 31-section roadmap is in
+[docs/BASELINE.md](docs/BASELINE.md); the 32-section roadmap is in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
 
 Spiral OS is written from scratch: its own Multiboot stage 1, long-mode entry,
@@ -20,13 +20,14 @@ and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 spiral-vm: build/spiral.elf, 256 MiB, entry 001100e0, Multiboot 2 at 00007000
 [ .. ] no network adapter (e1000 or rtl8139)
 [ ok ] ps/2: keyboard, ps2-mouse (id 0, 8042 cfg 03->03, irq mask f8/ef)
+[ ok ] usb: xHCI 1.0, 2 port(s), 2 HID device(s): 1 keyboard, 1 mouse
 [ ok ] multiboot2 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: x86_64 processor
 [ ok ] heap 3874 KiB, frames 2048 x 4 KiB
 [ ok ] initrd 174080 bytes -> ramfs, 26 files
 [ .. ] no disk: ramfs only, /home is volatile
-[ ok ] platform multiboot2 firmware, loader spiral-vm, 255 MiB, ACPI present, PCI 3 devices
+[ ok ] platform multiboot2 firmware, loader spiral-vm, 255 MiB, ACPI present, PCI 4 devices
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in
 [ ok ] sections: console fs storage network input graphics shell desktop personas
@@ -73,7 +74,7 @@ boots `build/spiral.iso` under BIOS and UEFI/OVMF, and the `Release ISO`
 workflow copies it to `spiral-os-<version>.iso` and boot-tests both paths from
 CD-ROM. The
 measured hardware baseline and the Windows comparison are in
-[docs/BASELINE.md](docs/BASELINE.md); the 31-section roadmap is in
+[docs/BASELINE.md](docs/BASELINE.md); the 32-section roadmap is in
 [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). There is no bare-metal
 installer.
 
@@ -191,12 +192,15 @@ one row at a time. A thousand idle presents produce zero frames.
   host, publish a tar with QEMU; its packages are installed at boot (see below). `.deb` and
   `.rpm` are still inspected, not installed, and ARM64 iOS/iPadOS apps are
   catalogued but not run.
-* **Mouse, keyboard and touch.** PS/2 keyboard and IntelliMouse (wheel) on
-  IRQ1/IRQ12 share one 8042 dispatcher, with the 1 kHz timer draining pending
-  bytes so a mouse packet cannot block the keyboard. An absolute digitizer on
-  COM2 speaks `T <x> <y> <state> [pressure]`; a tap clicks, a drag moves, a
-  long press (>700 ms) emits a right click, and `F1`/`Kbd` opens the on-screen
-  QWERTY keyboard.
+* **Mouse, keyboard and touch.** The hardware path on a modern machine is
+  USB HID behind an xHCI controller: the driver enumerates root ports, reads
+  boot-protocol keyboard and mouse reports over interrupt-IN endpoints, and
+  feeds the same event queue as the legacy paths. PS/2 keyboard and
+  IntelliMouse (wheel) remain supported as the 8042 fallback, with the 1 kHz
+  timer draining pending bytes so a mouse packet cannot block the keyboard.
+  An absolute digitizer on COM2 speaks `T <x> <y> <state> [pressure]`; a tap
+  clicks, a drag moves, a long press (>700 ms) emits a right click, and
+  `F1`/`Kbd` opens the on-screen QWERTY keyboard.
 * **Soft reboot.** Nine restartable sections — `console`, `fs`, `storage`,
   `network`, `input`, `graphics`, `shell`, `desktop`, `personas` — each have
   the same `start()` the boot used. `softboot <section>` restarts one while
@@ -211,7 +215,7 @@ heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 57/57 in 120-127 ms of boot, and
+and reports 61/61 in 110-155 ms of boot, and
 `make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
 outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot.
 The exact procedures and the things **not** verified (real VNC input, real touch
@@ -271,7 +275,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 57/57
+SELFTEST: PASS 61/61
 selftest: PASS
 ```
 
@@ -403,7 +407,8 @@ kernel/          the kernel and shell
   store.c        two-slot CRC32 snapshot store over ATA
   apps.c         /apps registry, install/remove/run, package manifests
   shell.c        conch
-  input.c        PS/2 keyboard/mouse, COM2 touch digitizer, event queue
+  input.c        PS/2 keyboard/mouse, USB HID glue, COM2 touch, event queue
+  xhci.c         xHCI 1.0 host controller and USB HID boot devices
   gfx.c          framebuffer probe, primitives, 8x8 text, pointer saves
   desktop.c      window manager, launcher, Files, Editor, taskbar, OSK
   subsys.c       restartable sections and the soft-reboot engine

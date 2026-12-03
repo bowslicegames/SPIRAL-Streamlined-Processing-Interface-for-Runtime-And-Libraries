@@ -33,7 +33,7 @@ case "$machine" in
 spiral-vm)
     make vmm >/dev/null
     timeout 120 build/spiral-vm -kernel "$BUILD_DIR/spiral.elf" -m 256M \
-        -display none -serial stdio --timeout 90 > "$LOG" 2>&1
+        -display none -serial stdio --usb-keys --timeout 90 > "$LOG" 2>&1
     ;;
 qemu)
     timeout 120 scripts/qemu.sh -kernel "$BUILD_DIR/spiral.elf" -display none \
@@ -52,6 +52,17 @@ status=$?
 plain=$(sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\x1b\[K//g' -e 's/\r//g' "$LOG")
 
 if grep -q "SELFTEST: PASS" <<<"$plain"; then
+    # The USB report checks are skippable on physical hardware (nobody is
+    # typing into a headless boot), but the spiral-vm run supplies --usb-keys
+    # and must actually exercise the reports.  xHCI presence plus no marker
+    # means that path regressed, even though the suite passed.
+    if grep -q 'xHCI' <<<"$plain" &&
+       ! grep -q 'u, s, b typed through xHCI' <<<"$plain"; then
+        echo "selftest: FAIL (xHCI present but scripted HID reports not verified)" >&2
+        echo "---------------- kernel output ----------------" >&2
+        echo "$plain" >&2
+        exit 1
+    fi
     grep -E "SELFTEST:|FAIL " <<<"$plain" || true
     echo "selftest: PASS"
     exit 0

@@ -1,11 +1,12 @@
-/* Spiral kernel - keyboard, PS/2 mouse and touch input
+/* Spiral kernel - keyboard, mouse and touch input
  *
- * Three sources feed one input model:
+ * Four sources feed one input model:
  *
- *   keyboard    PS/2 IRQ1, translated to text/navigation events for conch and
- *               to raw key events for the desktop (F1/F2/Esc, arrows).
- *   mouse       PS/2 IRQ12, IntelliMouse 4-byte packets when the device
- *               supports them (wheel), relative movement with clamping.
+ *   keyboard    PS/2 IRQ1, or USB HID boot reports behind xHCI on machines
+ *               without an 8042; translated to text/navigation events for
+ *               conch and to raw key events for the desktop.
+ *   mouse       PS/2 IRQ12 IntelliMouse packets, or USB HID boot reports
+ *               behind xHCI; relative movement with clamping and buttons.
  *   touchscreen absolute coordinates from the COM2 digitizer protocol
  *               (T x y state), plus the gesture mapping: tap = click,
  *               drag = move with the button held, long-press = right click.
@@ -16,6 +17,7 @@
 #include "kernel.h"
 #include "gfx.h"
 #include "net.h"
+#include "xhci.h"
 
 #define INPUT_QUEUE   512
 #define POINTER_QUEUE 64
@@ -24,7 +26,7 @@ static in_event queue[INPUT_QUEUE];
 static volatile unsigned q_head, q_tail;
 static volatile bool ctrl_c_flag;
 
-static bool shift_down, caps_lock, ctrl_down, alt_down, extended;
+static bool shift_down, caps_lock, num_lock, ctrl_down, alt_down, extended;
 static uint64_t kbd_irqs, mouse_irqs, touch_events;
 static bool ps2_ready;
 
@@ -99,6 +101,11 @@ void input_push_event(int type, char ch) {
 
 /* Device input is polled from the timer IRQ only (see arch.c), so the COM1
  * and COM2 parsers have a single owner and their state needs no lock. */
+bool input_caps_lock(void) { return caps_lock; }
+void input_toggle_caps(void) { caps_lock = !caps_lock; }
+bool input_num_lock(void) { return num_lock; }
+void input_toggle_num(void) { num_lock = !num_lock; }
+
 bool input_poll_event(in_event *ev) {
     if (q_empty()) return false;
     *ev = queue[q_tail];
@@ -206,6 +213,15 @@ static void pointer_move(int dx, int dy, int8_t wheel, uint8_t buttons, uint8_t 
     ptr_buttons = buttons;
     pointer_push(ptr_x, ptr_y, ax, ay, buttons, changed, wheel, false, false, false);
 }
+
+/* A relative USB HID mouse report: the buttons and the signed movement
+ * from a boot-protocol report, with Y flipped into screen coordinates. */
+void input_pointer_report(int dx, int dy, uint8_t buttons) {
+    uint8_t changed = (uint8_t)(buttons ^ ptr_buttons);
+    ptr_source = "usb-mouse";
+    pointer_move(dx, -dy, 0, buttons, changed);
+}
+
 
 /* ------------------------------------------------------------ PS/2 mouse */
 
@@ -589,6 +605,7 @@ void mouse_irq(void) {
 
 void input_ps2_poll(void) {
     if (inb(PS2_STATUS) & 0x01) ps2_dispatch();
+    xhci_poll();               /* drain the xHCI event ring from the tick */
 }
 
 /* ---------------------------------------------------------------- serial */
@@ -657,7 +674,7 @@ void input_init(void) {
     /* Keys already queued are kept: a restart of this section must not eat
      * input the user typed just before its turn. */
     ctrl_c_flag = false;
-    shift_down = caps_lock = ctrl_down = alt_down = extended = false;
+    shift_down = caps_lock = num_lock = ctrl_down = alt_down = extended = false;
     serial_esc_state = 0;
     serial_esc_pending3 = 0;
     pq_head = pq_tail = 0;
@@ -674,11 +691,19 @@ void input_init(void) {
 
     /* drain anything the UART latched during boot or a restart */
     while (serial_rx_ready()) (void)serial_getc();
+
+    /* Modern machines have no 8042: the keyboard and mouse are HID devices
+     * behind xHCI.  The probe reports a missing controller instead of
+     * pretending the PS/2 path is the hardware. */
+    xhci_init();
 }
 
-bool input_ready(void) { return ps2_ready; }
+bool input_ready(void) {
+    return ps2_ready || xhci_info()->devices > 0;
+}
 
 void input_shutdown(void) {
+    xhci_shutdown();
     pic_set_mask(12, true);
     pic_set_mask(1, true);
     ps2_drain();                  /* drop a queued mouse byte before restart */

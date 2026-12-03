@@ -54,7 +54,7 @@ spiral-vm)
     echo "booting with ivshmem 802.11 radio on spiral-vm..."
     make vmm >/dev/null
     timeout 120 build/spiral-vm -kernel build-test/spiral.elf -m 256M \
-        -display none -serial stdio --ivshmem "$SHM" --timeout 90 > "$LOG" 2>&1 || true
+        -display none -serial stdio --ivshmem "$SHM" --usb-keys --timeout 90 > "$LOG" 2>&1 || true
     ;;
 qemu)
     echo "booting with ivshmem 802.11 radio on QEMU..."

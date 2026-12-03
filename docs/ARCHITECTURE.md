@@ -268,7 +268,7 @@ and line editing with completion. 55 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 56 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 61 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
@@ -283,9 +283,10 @@ keyboard checks, a preemptive fork pair that must interleave, a per-process
 FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
 `wait4` with exit status, cooperative kernel-thread scheduling, IPv6 loopback/
 link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
-frames, and a final heap consistency check. `scripts/test.sh` builds with
-`-DSPIRAL_SELFTEST`, runs QEMU with `isa-debug-exit`, and checks for
-`SELFTEST: PASS 57/57`.
+frames, USB HID translation/enumeration (report delivery when scripted
+input is present), and a final heap consistency check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs
+spiral-vm with its test-exit port and `--usb-keys`, and checks for
+`SELFTEST: PASS 61/61`.
 
 ## 10. Display, input and restartable sections
 
@@ -308,11 +309,14 @@ its output to COM1, so a headless serial session sees the same lines.
 
 ### Input
 
-`input.c` turns PS/2 scancodes, 4-byte IntelliMouse packets and the COM2
-touch protocol into one `in_event` queue plus a pointer queue. IRQ1 and IRQ12
-both run the same 8042 dispatcher, which routes each byte by status bit 5
-(auxiliary data) instead of trusting the interrupt number; the 1 kHz timer
-polls the controller as well, so a queued byte is always consumed. Taps,
+`input.c` turns PS/2 scancodes, 4-byte IntelliMouse packets, USB HID boot
+reports (through `xhci.c`) and the COM2 touch protocol into one `in_event`
+queue plus a pointer queue. IRQ1 and IRQ12 both run the same 8042
+dispatcher, which routes each byte by status bit 5 (auxiliary data) instead
+of trusting the interrupt number; the 1 kHz timer polls the controller as
+well, so a queued byte is always consumed. USB boot reports carry only
+changes, so the timer repeats a held HID key, and Caps Lock/Num Lock change
+the translated character exactly like the 8042 path. Taps,
 drags and long presses are synthesised from the touch stream and fed to the
 same pointer path as the mouse.
 

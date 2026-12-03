@@ -15,6 +15,7 @@
 #include "bootinfo.h"
 #include "platform.h"
 #include "baseline.h"
+#include "xhci.h"
 
 static void banner(void) {
     static const char *const art[] = {
@@ -105,6 +106,16 @@ void kmain(uint32_t magic, uint32_t mbi) {
                 n->mac[5], n->link_up ? "up" : "down");
     } else {
         kprintf("\033[1;33m[ .. ]\033[0m no network adapter (e1000 or rtl8139); local features only\n");
+    }
+
+    {
+        const xhci_info_t *u = xhci_info();
+        if (u->present)
+            kprintf("\033[32m[ ok ]\033[0m usb: %s, %d HID device(s): %d keyboard, %d mouse\n",
+                    u->version, u->devices, u->keyboards, u->mice);
+        else
+            kprintf("\033[1;33m[ .. ]\033[0m usb: %s\n",
+                    u->note[0] ? u->note : "no xHCI controller (ps/2 input only)");
     }
 
     kprintf("\033[32m[ ok ]\033[0m personalities: linux-elf, android-dex, windows-pe, darwin-macho\n");

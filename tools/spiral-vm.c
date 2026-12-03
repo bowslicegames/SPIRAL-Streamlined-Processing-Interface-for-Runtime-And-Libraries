@@ -272,6 +272,7 @@ static void usage(FILE *out) {
         "  -drive file=FILE,if=ide           attach an IDE disk (primary)\n"
         "  --disk FILE           attach the same disk\n"
         "  --timeout SEC         stop an idle guest (0 disables, default 0)\n"
+        "  --usb-keys             type \"usb\\n\" on the xHCI HID keyboard\n"
         "  --check-kvm           exit 0 only if /dev/kvm can create a VM\n"
         "  Ctrl-A X              quit the host console\n"
         "  --help                this text\n");
@@ -551,7 +552,7 @@ static void build_mb2(uint32_t *total_out) {
 
 /* ----------------------------------------------------------------- PCI model */
 
-#define PCI_DEVS 4
+#define PCI_DEVS 8
 
 typedef struct {
     bool present;
@@ -598,6 +599,8 @@ static pci_fn_t *pci_find(uint8_t bus, uint8_t dev, uint8_t fn) {
     return NULL;
 }
 
+static void xhci_pci_add(void);
+
 static void pci_build(void) {
     memset(pci_devs, 0, sizeof pci_devs);
     /* Intel 440FX host bridge and PIIX3 ISA bridge: the classic x86 layout. */
@@ -625,6 +628,11 @@ static void pci_build(void) {
         d->bar_size[2] = IVSHMEM_SIZE;
         d->bar_io[2] = false;
     }
+
+    /* The xHCI controller every modern machine has.  It is always present,
+     * so the kernel's USB path is exercised by the same image that boots on
+     * hardware; --usb-keys scripts HID reports for the self-test. */
+    xhci_pci_add();
 }
 
 static uint32_t pci_cfg_read(uint32_t address) {
@@ -689,6 +697,667 @@ static void pci_cfg_write(uint32_t address, uint32_t value) {
             d->sizing[i] = false;
             d->bar[i] = value & 0xFFFFFFF0u;
         }
+    }
+}
+
+/* --------------------------------------------------------------- xHCI model */
+
+#define XHCI_PHYS  0xFEB00000u
+#define XHCI_SIZE  0x10000u
+#define XHCI_PORTS 2
+#define XHCI_SLOTS 16
+#define XHCI_EPS   31
+#define XHCI_SCRATCHPADS 2
+
+/* One report per transfer: a boot keyboard sends 8 bytes, a boot mouse 3. */
+static bool usb_keys;
+static bool kbd_scripted, mouse_scripted;
+
+typedef struct {
+    bool     used, addressed, configured;
+    uint32_t port;
+    uint64_t dctx;
+    bool     ep_on[XHCI_EPS + 1];
+    uint32_t ep_type[XHCI_EPS + 1];
+    uint32_t ep_mps[XHCI_EPS + 1];
+    uint64_t ep_ring[XHCI_EPS + 1];
+    bool     ep_ccs[XHCI_EPS + 1];
+} xhci_slot_t;
+
+typedef struct {
+    uint32_t usbcmd, usbsts;
+    uint32_t crcr_lo, crcr_hi, dcbaap_lo, dcbaap_hi, config;
+    uint32_t erstsz, erstba_lo, erstba_hi, erdp_lo, erdp_hi;
+    bool     running;
+    uint64_t cmd_addr;
+    bool     cmd_ccs;
+    uint64_t er_start;
+    uint32_t er_size, er_idx;
+    bool     er_pcs;
+    uint32_t portsc[XHCI_PORTS];
+    xhci_slot_t slot[XHCI_SLOTS];
+    uint8_t  kbd[8][8];
+    int      kbd_count, kbd_next;
+    uint8_t  mouse[4][3];
+    int      mouse_count, mouse_next;
+} xhci_state_t;
+
+static xhci_state_t xhci;
+
+/* Extended capability 0x20: USB Legacy Support, BIOS owns the ports and
+ * SMIs are enabled until the guest takes over. */
+static uint32_t xhci_legsup = 1u << 16;
+static uint32_t xhci_legctl = 1;
+
+typedef struct {
+    uint64_t param, addr;
+    uint32_t status, control;
+} xhci_trb_t;
+
+static void xhci_ports_init(void);
+
+static bool xhci_gpa(uint64_t a, unsigned n) {
+    return a <= ram_size && (uint64_t)n <= ram_size - a;
+}
+
+static uint32_t xhci_rd32(uint64_t a) {
+    uint32_t v = 0xFFFFFFFFu;
+    if (xhci_gpa(a, 4)) memcpy(&v, ram + a, 4);
+    return v;
+}
+
+static void xhci_wr32(uint64_t a, uint32_t v) {
+    if (xhci_gpa(a, 4)) memcpy(ram + a, &v, 4);
+}
+
+static void xhci_wr8(uint64_t a, uint8_t v) {
+    if (xhci_gpa(a, 1)) ram[a] = v;
+}
+
+static bool xhci_trb(uint64_t addr, xhci_trb_t *t) {
+    if (!xhci_gpa(addr, 16)) return false;
+    t->addr = addr;
+    t->param = (uint64_t)xhci_rd32(addr) |
+               ((uint64_t)xhci_rd32(addr + 4) << 32);
+    t->status = xhci_rd32(addr + 8);
+    t->control = xhci_rd32(addr + 12);
+    return true;
+}
+
+static void xhci_event(uint32_t type, uint32_t slot, uint32_t ep,
+                        uint32_t cc, uint64_t ptr, uint32_t length) {
+    if (!xhci.er_start || !xhci.er_size) return;
+    uint64_t a = xhci.er_start + (uint64_t)xhci.er_idx * 16;
+    uint32_t control = (slot << 24) | (ep << 16) | (type << 10) |
+                       (xhci.er_pcs ? 1u : 0u);
+    xhci_wr32(a + 0, (uint32_t)ptr);
+    xhci_wr32(a + 4, (uint32_t)(ptr >> 32));
+    xhci_wr32(a + 8, (length & 0xFFFFFFu) | (cc << 24));
+    xhci_wr32(a + 12, control);
+    xhci.er_idx++;
+    if (xhci.er_idx >= xhci.er_size) {
+        xhci.er_idx = 0;
+        xhci.er_pcs = !xhci.er_pcs;
+    }
+}
+
+static void xhci_complete(uint32_t slot, uint32_t cc, uint64_t cmd) {
+    xhci_event(33, slot, 0, cc, cmd, 0);
+}
+
+static void xhci_pci_add(void) {
+    pci_fn_t *d;
+    pci_add(4, 0, 0x1B36, 0x0004, 0x0C, 0x03, 0x30, 0x00);
+    d = pci_find(0, 4, 0);
+    if (!d) return;
+    d->bar[0] = XHCI_PHYS;
+    d->bar_size[0] = XHCI_SIZE;
+    d->bar_io[0] = false;
+}
+
+static void xhci_ports_init(void) {
+    for (int i = 0; i < XHCI_PORTS; i++) {
+        /* Port 1 is a full-speed keyboard, port 2 a SuperSpeed mouse. */
+        uint32_t speed = i == 0 ? 1u : 4u;
+        xhci.portsc[i] = (1u << 9) | (1u << 0) | (1u << 17) |
+                         (speed << 10);
+        if (i == 1) xhci.portsc[i] |= 5u << 5;   /* RxDetect: exercises LWS */
+    }
+    xhci.usbsts = 1;              /* halted until the guest starts it */
+}
+
+static void xhci_port_write(uint32_t port, uint32_t val) {
+    uint32_t sc = xhci.portsc[port - 1];
+    if (val & (1u << 4)) {        /* port reset */
+        /* A USB3 port may only be reset from U0; require the LWS write first. */
+        if (((sc >> 5) & 0xFu) != 0) {
+            xhci.portsc[port - 1] = sc;
+            return;
+        }
+        sc &= ~(1u << 4);
+        sc |= (1u << 1) | (1u << 21);   /* enabled, reset complete */
+        sc = (sc & ~(0xFu << 5));        /* link state U0 */
+        xhci.portsc[port - 1] = sc;
+        return;
+    }
+    sc &= ~(val & ((1u << 17) | (1u << 18) | (1u << 19) |
+                   (1u << 20) | (1u << 21) | (1u << 22) | (1u << 23)));
+    if (val & (1u << 16))              /* link state write strobe */
+        sc = (sc & ~(0xFu << 5)) | ((val & 0x1E0u));
+    xhci.portsc[port - 1] = sc;
+}
+
+static uint64_t xhci_dcbaa(uint32_t slot) {
+    uint64_t base = (uint64_t)xhci.dcbaap_lo |
+                    ((uint64_t)xhci.dcbaap_hi << 32);
+    if (!base || slot < 1 || slot > XHCI_SLOTS) return 0;
+    return (uint64_t)xhci_rd32(base + 8 * (slot - 1)) |
+           ((uint64_t)xhci_rd32(base + 8 * (slot - 1) + 4) << 32);
+}
+
+/* Walk one ring segment, following Link TRBs.  On return *addr points at
+ * the next TRB and *ccs is the cycle state the controller expects. */
+static bool xhci_ring_next(uint64_t *addr, bool *ccs, xhci_trb_t *t) {
+    for (int n = 0; n < 64; n++) {
+        if (!xhci_trb(*addr, t)) return false;
+        if ((t->control & 1) != (*ccs ? 1u : 0u)) return false;
+        uint32_t type = (t->control >> 10) & 0x3F;
+        if (type == 6) {                 /* Link TRB */
+            *addr = t->param;
+            if (t->control & 2) *ccs = !*ccs;
+            continue;
+        }
+        *addr += 16;
+        return true;
+    }
+    return false;
+}
+
+static void xhci_script_keys(void) {
+    /* Reports are scripted once: a restart of the input section must not
+     * type synthetic keystrokes into the shell that is already running. */
+    if (!usb_keys || kbd_scripted) return;
+    kbd_scripted = true;
+    static const uint8_t keys[3] = { 0x18, 0x16, 0x05 };   /* u, s, b */
+    xhci.kbd_count = 0;
+    for (int i = 0; i < 3; i++) {
+        memset(xhci.kbd[xhci.kbd_count], 0, 8);
+        xhci.kbd[xhci.kbd_count][2] = keys[i];
+        xhci.kbd_count++;
+        memset(xhci.kbd[xhci.kbd_count], 0, 8);
+        xhci.kbd_count++;
+    }
+    xhci.kbd_next = 0;
+}
+
+static void xhci_script_mouse(void) {
+    if (!usb_keys || mouse_scripted) return;
+    mouse_scripted = true;
+    xhci.mouse[0][0] = 0; xhci.mouse[0][1] = 6; xhci.mouse[0][2] = 6;
+    xhci.mouse[1][0] = 1; xhci.mouse[1][1] = 0; xhci.mouse[1][2] = 0;
+    xhci.mouse[2][0] = 0; xhci.mouse[2][1] = 0; xhci.mouse[2][2] = 0;
+    xhci.mouse_count = 3;
+    xhci.mouse_next = 0;
+}
+
+static void xhci_address(uint32_t slotid, uint64_t ictx, uint64_t cmd) {
+    if (slotid < 1 || slotid > XHCI_SLOTS || !ictx ||
+        !xhci_gpa(ictx, 128)) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    xhci_slot_t *s = &xhci.slot[slotid - 1];
+    uint64_t dctx = xhci_dcbaa(slotid);
+    if (!dctx || !xhci_gpa(dctx, 64)) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    uint32_t drop = xhci_rd32(ictx);
+    uint32_t add = xhci_rd32(ictx + 4);
+    if ((drop & 3) != 0 || (add & 3) != 3) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    uint64_t sc = ictx + 32, ec = ictx + 64;
+    uint32_t dinfo = xhci_rd32(sc), dinfo2 = xhci_rd32(sc + 4);
+    uint32_t info2 = xhci_rd32(ec + 4);
+    uint32_t mps = (info2 >> 16) & 0xFFFF;
+    if (mps != 8 && mps != 16 && mps != 32 && mps != 64 &&
+        mps != 128 && mps != 256 && mps != 512) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    uint64_t deq = (uint64_t)xhci_rd32(ec + 8) |
+                   ((uint64_t)xhci_rd32(ec + 12) << 32);
+
+    s->used = true;
+    s->addressed = true;
+    s->port = (dinfo2 >> 16) & 0xFF;
+    s->dctx = dctx;
+    s->ep_on[1] = true;
+    s->ep_type[1] = 4;
+    s->ep_mps[1] = (info2 >> 16) & 0xFFFF;
+    s->ep_ring[1] = deq & ~0xFULL;
+    s->ep_ccs[1] = (deq & 1) != 0;
+
+    xhci_wr32(dctx + 0, dinfo);
+    xhci_wr32(dctx + 4, dinfo2);
+    xhci_wr32(dctx + 8, xhci_rd32(sc + 8));
+    xhci_wr32(dctx + 12, (2u << 27) | slotid);
+    xhci_wr32(dctx + 32 + 0, 1);           /* EP0 running */
+    xhci_wr32(dctx + 32 + 4, xhci_rd32(ec + 4));
+    xhci_wr32(dctx + 32 + 8, xhci_rd32(ec + 8));
+    xhci_wr32(dctx + 32 + 12, xhci_rd32(ec + 12));
+    xhci_wr32(dctx + 32 + 16, xhci_rd32(ec + 16));
+    xhci_complete(slotid, 1, cmd);
+}
+
+static void xhci_configure(uint32_t slotid, uint64_t ictx, uint64_t cmd) {
+    if (slotid < 1 || slotid > XHCI_SLOTS || !ictx ||
+        !xhci_gpa(ictx, 32 * 33)) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    xhci_slot_t *s = &xhci.slot[slotid - 1];
+    if (!s->used || !s->dctx) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    uint32_t drop = xhci_rd32(ictx);
+    uint32_t add = xhci_rd32(ictx + 4);
+    if ((drop & 3) != 0 || (add & 1) == 0) {
+        xhci_complete(slotid, 5, cmd);
+        return;
+    }
+    uint64_t sc = ictx + 32;
+    uint32_t dinfo = xhci_rd32(sc), dinfo2 = xhci_rd32(sc + 4);
+    uint64_t dctx = s->dctx;
+
+    for (uint32_t dci = 2; dci <= XHCI_EPS; dci++) {
+        if (drop & (1u << dci)) {
+            s->ep_on[dci] = false;
+            xhci_wr32(dctx + 32 * dci, 0);
+        }
+        if (!(add & (1u << dci))) continue;
+        uint64_t ec = ictx + (uint64_t)(dci + 1) * 32;
+        uint32_t info2 = xhci_rd32(ec + 4);
+        uint32_t interval = (xhci_rd32(ec) >> 16) & 0xFF;
+        uint32_t tx = xhci_rd32(ec + 16);
+        uint64_t deq = (uint64_t)xhci_rd32(ec + 8) |
+                       ((uint64_t)xhci_rd32(ec + 12) << 32);
+        s->ep_on[dci] = true;
+        s->ep_type[dci] = (info2 >> 3) & 7;
+        /* A periodic endpoint with no interval or no TX info would be
+         * scheduled at 0 bytes/interval on a real controller. */
+        if (s->ep_type[dci] == 7) {
+            /* Table 6-12: FS/LS interrupt intervals are 3..10, HS/SS 0..15.
+             * Port 1 is the full-speed keyboard, port 2 the SuperSpeed mouse. */
+            bool fs = s->port == 1;
+            if (!(tx & 0xFFFF) || !(tx >> 16) ||
+                (fs ? (interval < 3 || interval > 10) : interval > 15)) {
+                xhci_complete(slotid, 5, cmd);
+                return;
+            }
+        }
+        s->ep_mps[dci] = (info2 >> 16) & 0xFFFF;
+        s->ep_ring[dci] = deq & ~0xFULL;
+        s->ep_ccs[dci] = (deq & 1) != 0;
+        xhci_wr32(dctx + 32 * dci + 0, 1);  /* endpoint running */
+        xhci_wr32(dctx + 32 * dci + 4, info2);
+        xhci_wr32(dctx + 32 * dci + 8, xhci_rd32(ec + 8));
+        xhci_wr32(dctx + 32 * dci + 12, xhci_rd32(ec + 12));
+        xhci_wr32(dctx + 32 * dci + 16, tx);
+        if (s->ep_type[dci] == 7) {          /* interrupt IN */
+            if (s->port == 1) xhci_script_keys();
+            else if (s->port == 2) xhci_script_mouse();
+        }
+    }
+    xhci_wr32(dctx + 0, dinfo);
+    xhci_wr32(dctx + 4, dinfo2);
+    xhci_wr32(dctx + 12, (3u << 27) | slotid);
+    s->configured = true;
+    xhci_complete(slotid, 1, cmd);
+}
+
+static void xhci_commands(void) {
+    if (!xhci.running || !xhci.cmd_addr) return;
+    for (int n = 0; n < 256; n++) {
+        uint64_t addr = xhci.cmd_addr;
+        bool ccs = xhci.cmd_ccs;
+        xhci_trb_t t;
+        if (!xhci_ring_next(&addr, &ccs, &t)) break;
+        xhci.cmd_addr = addr;
+        xhci.cmd_ccs = ccs;
+        uint32_t type = (t.control >> 10) & 0x3F;
+        uint32_t slot = (t.control >> 24) & 0xFF;
+        if (type == 9) {                       /* Enable Slot */
+            int i;
+            for (i = 0; i < XHCI_SLOTS; i++)
+                if (!xhci.slot[i].used) break;
+            if (i == XHCI_SLOTS) {
+                xhci_complete(0, 9, t.addr);
+                continue;
+            }
+            memset(&xhci.slot[i], 0, sizeof xhci.slot[i]);
+            xhci.slot[i].used = true;
+            xhci_complete((uint32_t)(i + 1), 1, t.addr);
+        } else if (type == 10) {                /* Disable Slot */
+            if (slot >= 1 && slot <= XHCI_SLOTS)
+                memset(&xhci.slot[slot - 1], 0, sizeof xhci.slot[0]);
+            xhci_complete(slot, 1, t.addr);
+        } else if (type == 11) {                /* Address Device */
+            xhci_address(slot, t.param, t.addr);
+        } else if (type == 12) {                /* Configure Endpoint */
+            xhci_configure(slot, t.param, t.addr);
+        } else {
+            xhci_complete(slot, 1, t.addr);
+        }
+    }
+}
+
+static uint32_t xhci_desc_len(uint32_t port, uint32_t dtype) {
+    (void)port;
+    if (dtype == 1) return 18;                 /* device */
+    if (dtype == 2) return 25;                 /* configuration */
+    if (dtype == 3) return 4;                  /* string (lang id) */
+    return 0;
+}
+
+static void xhci_build_desc(uint32_t port, uint32_t dtype, uint8_t *b) {
+    memset(b, 0, 64);
+    if (dtype == 1) {
+        b[0] = 18; b[1] = 1;
+        b[2] = 0x00; b[3] = port == 2 ? 0x03 : 0x02;
+        b[7] = port == 2 ? 9 : 6;                /* SS 512, FS 64 */
+        b[8] = 0x6B; b[9] = 0x1D;               /* vendor */
+        b[10] = port == 2 ? 0x02 : 0x01; b[11] = 0x01;
+        b[12] = 0x00; b[13] = 0x01;
+        b[17] = 1;
+    } else if (dtype == 2) {
+        b[0] = 9; b[1] = 2; b[2] = 25; b[3] = 0;
+        b[4] = 1; b[5] = 1; b[6] = 0; b[7] = 0x80; b[8] = 50;
+        b[9] = 9; b[10] = 4; b[11] = 0; b[12] = 0;
+        b[13] = 1; b[14] = 3; b[15] = 1;
+        b[16] = port == 2 ? 2 : 1; b[17] = 0;
+        b[18] = 7; b[19] = 5; b[20] = 0x81; b[21] = 3;
+        b[22] = port == 2 ? 4 : 8; b[23] = 0; b[24] = 8;
+    } else if (dtype == 3) {
+        b[0] = 4; b[1] = 3; b[2] = 0x09; b[3] = 0x04;
+    }
+}
+
+static uint32_t xhci_ep0(uint32_t slotid, xhci_slot_t *s) {
+    uint64_t addr = s->ep_ring[1];
+    bool ccs = s->ep_ccs[1];
+    xhci_trb_t setup, data, status;
+    if (!xhci_ring_next(&addr, &ccs, &setup) ||
+        ((setup.control >> 10) & 0x3F) != 2) {
+        if (s->ep_ring[1]) xhci_event(32, slotid, 1, 5, setup.addr, 0);
+        return 5;
+    }
+    uint8_t sp[8];
+    if (setup.control & (1u << 6)) {
+        for (int i = 0; i < 8; i++) sp[i] = (uint8_t)(setup.param >> (8 * i));
+    } else {
+        for (int i = 0; i < 8; i++)
+            sp[i] = xhci_gpa(setup.param + (uint64_t)i, 1)
+                        ? ram[setup.param + (uint64_t)i] : 0xFF;
+    }
+    uint16_t wlen = (uint16_t)(sp[6] | (sp[7] << 8));
+    bool in = (sp[0] & 0x80) != 0;
+    uint64_t daddr = 0;
+    uint32_t dlen = 0;
+    if (wlen) {
+        if (!xhci_ring_next(&addr, &ccs, &data) ||
+            ((data.control >> 10) & 0x3F) != 3) {
+            xhci_event(32, slotid, 1, 5, setup.addr, 0);
+            return 5;
+        }
+        daddr = data.param;
+        dlen = data.status & 0x1FFFF;
+        if (dlen > wlen) dlen = wlen;
+    }
+    if (!xhci_ring_next(&addr, &ccs, &status) ||
+        ((status.control >> 10) & 0x3F) != 4) {
+        xhci_event(32, slotid, 1, 5, setup.addr, 0);
+        return 5;
+    }
+
+    uint32_t cc = 1;
+    uint32_t actual = 0;
+    uint8_t type = sp[0], req = sp[1];
+    uint16_t value = (uint16_t)(sp[2] | (sp[3] << 8));
+
+    if (in && (type & 0x60) == 0 && req == 6) {      /* GET_DESCRIPTOR */
+        uint32_t dtype = value >> 8;
+        uint32_t n = xhci_desc_len(s->port, dtype);
+        if (!n) {
+            cc = 6;                                  /* stall */
+        } else {
+            uint8_t desc[64];
+            xhci_build_desc(s->port, dtype, desc);
+            actual = dlen < n ? dlen : n;
+            for (uint32_t i = 0; i < actual; i++)
+                xhci_wr8(daddr + i, desc[i]);
+            cc = actual < n ? 13 : 1;                /* short packet */
+        }
+    } else if (in) {
+        cc = 6;
+    } else {
+        /* Only the OUT requests the driver is supposed to send are
+         * accepted; an unknown class request stalls, as on hardware. */
+        bool known = (req == 9 && type == 0x00) ||     /* SET_CONFIGURATION */
+                     (req == 11 && type == 0x00) ||    /* SET_INTERFACE */
+                     (req == 0x0B && type == 0x21) ||  /* SET_PROTOCOL */
+                     (req == 0x0A && type == 0x21);    /* SET_IDLE */
+        cc = known ? 1 : 6;
+    }
+
+    xhci_event(32, slotid, 1, cc, status.addr,
+               wlen > actual ? wlen - actual : 0);
+    s->ep_ring[1] = addr;
+    s->ep_ccs[1] = ccs;
+    uint64_t dq = addr | (ccs ? 1u : 0u);
+    if (s->dctx) {
+        xhci_wr32(s->dctx + 32 + 8, (uint32_t)dq);
+        xhci_wr32(s->dctx + 32 + 12, (uint32_t)(dq >> 32));
+    }
+    return cc;
+}
+
+static void xhci_hid(uint32_t slotid, xhci_slot_t *s, uint32_t dci) {
+    uint64_t addr = s->ep_ring[dci];
+    bool ccs = s->ep_ccs[dci];
+    xhci_trb_t t;
+    if (!xhci_ring_next(&addr, &ccs, &t)) return;
+    if (((t.control >> 10) & 0x3F) != 1) return;      /* Normal TRB */
+    uint32_t len = t.status & 0x1FFFF;
+    uint32_t n = 0;
+    const uint8_t *r = NULL;
+    if (s->port == 1 && xhci.kbd_next < xhci.kbd_count) {
+        r = xhci.kbd[xhci.kbd_next++];
+        n = 8;
+    } else if (s->port == 2 && xhci.mouse_next < xhci.mouse_count) {
+        r = xhci.mouse[xhci.mouse_next++];
+        n = 3;
+    } else {
+        return;                                       /* no report yet */
+    }
+    if (n > len) n = len;
+    for (uint32_t i = 0; i < n; i++) xhci_wr8(t.param + i, r[i]);
+    xhci_event(32, slotid, dci, 1, t.addr, len - n);
+    s->ep_ring[dci] = addr;
+    s->ep_ccs[dci] = ccs;
+    uint64_t dq = addr | (ccs ? 1u : 0u);
+    if (s->dctx) {
+        xhci_wr32(s->dctx + 32 * dci + 8, (uint32_t)dq);
+        xhci_wr32(s->dctx + 32 * dci + 12, (uint32_t)(dq >> 32));
+    }
+}
+
+static void xhci_kick(uint32_t slotid, uint32_t dci) {
+    if (slotid < 1 || slotid > XHCI_SLOTS) return;
+    xhci_slot_t *s = &xhci.slot[slotid - 1];
+    if (!s->used || !s->ep_on[dci]) return;
+    if (dci == 1) {
+        (void)xhci_ep0(slotid, s);
+    } else if (s->ep_type[dci] == 7) {
+        xhci_hid(slotid, s, dci);
+    }
+}
+
+static uint32_t xhci_reg_read(uint32_t reg) {
+    if (reg == 0x00) return 0x40u | (0x0100u << 16);
+    if (reg == 0x04) return (XHCI_PORTS << 24) | (1u << 8) | XHCI_SLOTS;
+    if (reg == 0x08) return XHCI_SCRATCHPADS << 27;
+    if (reg == 0x0C) return 0;
+    if (reg == 0x10) return 1u | (0x20u << 16);   /* AC64, xECP 0x20 */
+    if (reg == 0x80) return 1u | xhci_legsup;    /* USB Legacy Support */
+    if (reg == 0x84) return xhci_legctl;          /* LEGCTLSTS */
+    if (reg == 0x14) return 0x2000;               /* DBOFF */
+    if (reg == 0x18) return 0x1000;               /* RTSOFF */
+    if (reg == 0x40) return xhci.usbcmd;
+    if (reg == 0x44) return xhci.usbsts | (xhci.running ? 0u : 1u);
+    if (reg == 0x48) return 1;                    /* 4 KiB pages */
+    if (reg == 0x58) return xhci.crcr_lo & ~0xEu;
+    if (reg == 0x5C) return xhci.crcr_hi;
+    if (reg == 0x70) return xhci.dcbaap_lo;
+    if (reg == 0x74) return xhci.dcbaap_hi;
+    if (reg == 0x78) return xhci.config;
+    if (reg >= 0x440 && reg < 0x440 + 0x10u * XHCI_PORTS) {
+        uint32_t i = (reg - 0x440) / 0x10;
+        return (reg - 0x440) % 0x10 == 0 ? xhci.portsc[i] : 0;
+    }
+    if (reg == 0x1000) return 0;                  /* MFINDEX */
+    if (reg >= 0x1020 && reg < 0x1040) {
+        switch (reg - 0x1020) {
+        case 0x00: return 0;
+        case 0x04: return 0;
+        case 0x08: return xhci.erstsz;
+        case 0x10: return xhci.erstba_lo;
+        case 0x14: return xhci.erstba_hi;
+        case 0x18: return xhci.erdp_lo;
+        case 0x1C: return xhci.erdp_hi;
+        }
+    }
+    return 0;
+}
+
+static void xhci_reg_write(uint32_t reg, uint32_t val) {
+    if (reg == 0x40) {                             /* USBCMD */
+        xhci.usbcmd = val & 0xFFFFu;
+        if (val & 2) {                              /* HCRST */
+            uint32_t sc[XHCI_PORTS];
+            memcpy(sc, xhci.portsc, sizeof sc);
+            memset(&xhci, 0, sizeof xhci);
+            memcpy(xhci.portsc, sc, sizeof sc);
+            xhci.usbsts = 1;
+            xhci.running = false;
+            return;
+        }
+        /* RS starts the controller: the halted bit (HCH) clears, just as
+         * on hardware.  Stopping sets it again. */
+        if (val & 1) {                               /* RS */
+            /* Scratchpads are mandatory before Run/Stop. */
+            uint64_t dcbaa = (uint64_t)xhci.dcbaap_lo |
+                             ((uint64_t)xhci.dcbaap_hi << 32);
+            uint64_t sp = dcbaa ? ((uint64_t)xhci_rd32(dcbaa) |
+                                  ((uint64_t)xhci_rd32(dcbaa + 4) << 32)) : 0;
+            if (XHCI_SCRATCHPADS && !sp) {
+                xhci.usbsts = 1;
+                return;
+            }
+        }
+        xhci.running = (val & 1) != 0;
+        if (xhci.running)
+            xhci.usbsts &= ~1u;
+        else
+            xhci.usbsts |= 1u;
+        return;
+    }
+    if (reg == 0x44) {                             /* USBSTS, W1C */
+        xhci.usbsts &= ~(val & ((1u << 2) | (1u << 3) | (1u << 4)));
+        return;
+    }
+    if (reg == 0x58) { xhci.crcr_lo = val; return; }
+    if (reg == 0x5C) {
+        xhci.crcr_hi = val;
+        uint64_t base = (uint64_t)(xhci.crcr_lo & ~0x3Fu) |
+                        ((uint64_t)val << 32);
+        if (base) {
+            xhci.cmd_addr = base;
+            xhci.cmd_ccs = true;
+        }
+        return;
+    }
+    if (reg == 0x70) { xhci.dcbaap_lo = val & ~0x3Fu; return; }
+    if (reg == 0x74) { xhci.dcbaap_hi = val; return; }
+    if (reg == 0x78) { xhci.config = val & 0xFFu; return; }
+    if (reg == 0x80) {
+        if (val & (1u << 24))                    /* OS ownership */
+            xhci_legsup &= ~(0xFFu << 16);       /* BIOS releases */
+        return;
+    }
+    if (reg == 0x84) { xhci_legctl = val; return; }
+    if (reg >= 0x440 && reg < 0x440 + 0x10u * XHCI_PORTS) {
+        uint32_t i = (reg - 0x440) / 0x10;
+        if ((reg - 0x440) % 0x10 == 0) xhci_port_write(i + 1, val);
+        return;
+    }
+    if (reg >= 0x1020 && reg < 0x1040) {
+        switch (reg - 0x1020) {
+        case 0x08: xhci.erstsz = val & 0xFFFFu; break;
+        case 0x10: xhci.erstba_lo = val & ~0x3Fu; break;
+        case 0x14: {
+            xhci.erstba_hi = val;
+            uint64_t base = (uint64_t)xhci.erstba_lo |
+                            ((uint64_t)val << 32);
+            if (base) {
+                uint64_t seg = (uint64_t)xhci_rd32(base) |
+                               ((uint64_t)xhci_rd32(base + 4) << 32);
+                uint32_t size = xhci_rd32(base + 8);
+                if (seg && size >= 16 && size <= 4096) {
+                    xhci.er_start = seg;
+                    xhci.er_size = size;
+                    xhci.er_idx = 0;
+                    xhci.er_pcs = true;
+                }
+            }
+            break;
+        }
+        case 0x18: xhci.erdp_lo = val & ~8u; break;
+        case 0x1C: xhci.erdp_hi = val; break;
+        }
+        return;
+    }
+    if (reg >= 0x2000 && reg < 0x2000 + 4u * (XHCI_SLOTS + 1)) {
+        uint32_t i = (reg - 0x2000) / 4;
+        if (i == 0) xhci_commands();
+        else xhci_kick(i, val & 0xFFu);
+        return;
+    }
+}
+
+static void xhci_mmio(uint64_t addr, unsigned len, uint8_t *data, bool write) {
+    uint64_t off = addr - XHCI_PHYS;
+    unsigned i = 0;
+    while (i < len) {
+        uint32_t reg = (uint32_t)((off + i) & ~3u);
+        unsigned start = (unsigned)((off + i) & 3u);
+        unsigned n = 4 - start;
+        if (n > len - i) n = len - i;
+        uint32_t old = xhci_reg_read(reg);
+        if (!write) {
+            for (unsigned b = 0; b < n; b++)
+                data[i + b] = (uint8_t)(old >> (8 * (start + b)));
+        } else {
+            uint32_t val = old;
+            for (unsigned b = 0; b < n; b++)
+                val = (val & ~(0xFFu << (8 * (start + b)))) |
+                      ((uint32_t)data[i + b] << (8 * (start + b)));
+            xhci_reg_write(reg, val);
+        }
+        i += n;
     }
 }
 
@@ -1281,6 +1950,10 @@ static void handle_mmio(void) {
         handle_ecam(addr, len, data, write);
         return;
     }
+    if (addr >= XHCI_PHYS && addr + len <= XHCI_PHYS + XHCI_SIZE) {
+        xhci_mmio(addr, len, data, write);
+        return;
+    }
     if (ivshmem_map && addr >= IVSHMEM_PHYS &&
         addr + len <= IVSHMEM_PHYS + IVSHMEM_SIZE) {
         size_t off = (size_t)(addr - IVSHMEM_PHYS);
@@ -1440,6 +2113,8 @@ int main(int argc, char **argv) {
             parse_drive(argv[++i]);
         } else if (!strcmp(a, "--disk") && i + 1 < argc) {
             set_disk(argv[++i]);
+        } else if (!strcmp(a, "--usb-keys")) {
+            usb_keys = true;
         } else if (!strcmp(a, "--timeout") && i + 1 < argc) {
             timeout_sec = (unsigned)strtoul(argv[++i], NULL, 0);
         } else if (!strcmp(a, "--check-kvm")) {
@@ -1479,6 +2154,7 @@ int main(int argc, char **argv) {
     uint32_t mb2_size = 0;
     build_mb2(&mb2_size);
     pci_build();
+    xhci_ports_init();
     disk_open();
     ivshmem_open();
 
