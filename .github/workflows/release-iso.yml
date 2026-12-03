@@ -144,9 +144,10 @@ jobs:
             [ -f "$log" ] || continue
             echo "== $log =="
             tail -n 40 "$log"
-            tail -n 6 "$log" | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//$'\r'/}"
-            done
+            grep -E '^ *FAIL |SELFTEST:|spiral-vm:' "$log" | tail -n 8 |
+              while IFS= read -r line; do
+                printf '::error::%s\n' "${line//$'\r'/}"
+              done
           done
           exit 1
 
