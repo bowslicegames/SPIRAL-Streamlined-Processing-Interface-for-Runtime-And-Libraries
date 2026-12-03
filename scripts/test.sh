@@ -55,11 +55,12 @@ status=$?
 plain=$(sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\x1b\[K//g' -e 's/\r//g' "$LOG")
 
 if grep -q "SELFTEST: PASS" <<<"$plain"; then
-    # The USB report checks are skippable on physical hardware (nobody is
-    # typing into a headless boot), but the spiral-vm run supplies --usb-keys
-    # and must actually exercise the reports.  xHCI presence plus no marker
-    # means that path regressed, even though the suite passed.
-    if grep -q 'xHCI' <<<"$plain" &&
+    # The USB report checks are skippable on machines without an xHCI
+    # controller (the selftest logs "no xHCI controller" there), but when a
+    # controller was really enumerated (root ports enumerated) the spiral-vm
+    # run supplies --usb-keys and must type through it.  Matching 'xHCI'
+    # alone was a false positive: every "no xHCI controller" line matched.
+    if grep -q 'xhci: controller and HID devices.*root ports enumerated' <<<"$plain" &&
        ! grep -q 'u, s, b typed through xHCI' <<<"$plain"; then
         echo "selftest: FAIL (xHCI present but scripted HID reports not verified)" >&2
         echo "---------------- kernel output ----------------" >&2
