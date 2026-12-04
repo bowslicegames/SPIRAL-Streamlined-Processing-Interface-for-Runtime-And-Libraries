@@ -24,16 +24,16 @@ spiral-vm: build/spiral.elf, 256 MiB, entry 001100e0, Multiboot 2 at 00007000
 [ ok ] multiboot2 -> long mode, paging, NX, 4-level tables
 [ ok ] gdt + tss, idt 256 vectors, pic, pit 1000 Hz
 [ ok ] cpu: x86_64 processor
-[ ok ] heap 3874 KiB, frames 2048 x 4 KiB
-[ ok ] initrd 174080 bytes -> ramfs, 26 files
+[ ok ] heap 24290 KiB, frames 2048 x 4 KiB
+[ ok ] initrd 215040 bytes -> ramfs, 28 files
 [ .. ] no disk: ramfs only, /home is volatile
 [ ok ] platform multiboot2 firmware, loader spiral-vm, 255 MiB, ACPI present, PCI 4 devices
 [ ok ] personalities: linux-elf, android-dex, windows-pe, darwin-macho
 [ ok ] applications: 5 installed under /apps, 5 built in
 [ ok ] sections: console fs storage network input graphics shell desktop personas
 [ ok ] desktop: 1024x768x32 bochs-vbe, mouse + keyboard + touch
-[ ok ] conch shell ready, boot complete at 127 ms
-[ ok ] baseline 8/8 required targets met (127 ms, 255 MiB RAM, multiboot2 firmware)
+[ ok ] conch shell ready, boot complete at 167 ms
+[ ok ] baseline 8/8 required targets met (167 ms, 255 MiB RAM, multiboot2 firmware)
 ```
 
 ## Is this a Linux distribution?
@@ -160,18 +160,41 @@ one row at a time. A thousand idle presents produce zero frames.
   Network window shows the adapter, address, gateway/DNS, traffic and open
   sockets, and edits all of them: renew DHCP, set a static address/prefix and
   gateway, set the resolver, toggle the inbound, outbound and ICMP firewall, ping a host,
-  start/stop the file server and see its hit count. The Browser window fetches
-  `http://` pages, renders them as wrapped text with clickable links, keeps
-  back/forward history and scrolls with the wheel. The machine can reach its
+  start/stop the file server and see its hit count. The machine can reach its
   own address and `127.0.0.1` through a loopback path, so the Browser can open
   the server it ships with and local programs can use local services. The same
   stack backs the Linux socket ABI (`socket`, `connect`, `accept`, `bind`,
   `listen`, `sendto`, `recvfrom`, `getsockname`, `getpeername`, `shutdown`).
   Files can rename a file and uninstall a package from `/apps`; System offers
-  `Restart` and `Power off`. IPv6 TCP, DHCPv6, upstream routing, HTTPS/TLS,
+  `Restart` and `Power off`. IPv6 TCP, DHCPv6, upstream routing, HTTP/2,
   raw sockets and a DHCP server are **not** implemented; the IPv6
   link-local/SLAAC, ICMPv6, ND and UDP6 path is a tested foundation, not a
   full upstream stack.
+* **Browser engine and TLS.** The Browser is a graphical engine, not a text
+  formatter. `kernel/dom.c` builds a real tree from HTML (implied and
+  self-closing tags, entities, raw-text elements, bounded depth/arena),
+  `kernel/css.c` parses stylesheets and the user-agent sheet, matches
+  type/class/id/attribute/descendant/child selectors, orders the cascade by
+  importance, specificity and source order, resolves em/percent lengths and
+  media queries, and `kernel/layout.c` builds the box tree: block and inline
+  flow with word wrapping and line boxes, inline-block, flex rows/columns,
+  a basic grid, tables, forms, images, borders/padding/margins, `position`
+  offsets, painting, hit-testing and find. Pages are laid out in a scrollable
+  viewport, reflowed on resize and zoom (100/200/300 %).
+  `kernel/image.c` decodes PNG (all filters and bit depths, palette, tRNS),
+  GIF (including interlaced), BMP and baseline JPEG; `image_inflate_zlib`
+  also serves `Content-Encoding: gzip`/`deflate`. The browser keeps three
+  tabs, 64 history entries, 32 bookmarks, an in-memory cookie jar and a
+  downloads list, follows up to five redirects, submits GET forms, strips
+  scripts, and loads same-origin stylesheets and images.
+  `kernel/tls.c` and `kernel/x509.c` add HTTPS: a TLS 1.3 client
+  (X25519/P-256 ECDHE, AES-128/256-GCM and ChaCha20-Poly1305, the RFC 8448
+  key schedule, certificate verification) with a TLS 1.2 ECDHE fallback,
+  SNI, `http/1.1` ALPN, full chain and hostname checks against 120 roots
+  generated from the system CA bundle by `tools/mkroots.py`, and fail-closed
+  handling of bad records, chains or names. There is **no JavaScript engine**,
+  HTTP/2, POST, proxy, font loading or OCSP/CRL checking yet, and a page still
+  blocks the cooperative UI while it is fetched.
 * **Persistent storage.** An ATA PIO driver (primary master, LBA28/48) backs a
   two-slot whole-tree snapshot store with header and payload CRC32s. The
   newest valid slot replaces the initrd tree at boot in one detached restore
@@ -209,13 +232,14 @@ one row at a time. A thousand idle presents produce zero frames.
 
 Measured on QEMU 8.2.2 with five windows open: a full 1024x768 repaint is
 23.1 ms, a 180x60 dirty rectangle 1.18 ms, and 1000 idle presents 0 frames. The
-whole kernel, shell, desktop, terminal grid and editor use 260 KiB of kernel
-heap (260 KiB peak) and four 4 KiB frames; the allocators are fixed at 4 MiB of
-heap and 8 MiB of frames, so the machine's footprint is around 16 MiB. Disk
+kernel heap is fixed at 24 MiB so a page document, TLS records and decoded
+images fit without per-page allocation, and frame allocation is fixed at 8 MiB;
+outside those transient objects the kernel, shell, desktop, terminal grid and
+editor use a few hundred KiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 70/70 checks in 110-155 ms of boot (including the kernel's own
+and reports 80/80 checks in 150-200 ms of boot (including the kernel's own
 W^X page permissions, SMEP, entropy quality, address-space reclamation, the
 ACPI processor list and the ticket spinlock), and
 `make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
@@ -277,7 +301,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 70/70
+SELFTEST: PASS 80/80
 selftest: PASS
 ```
 
@@ -428,9 +452,9 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 1. **One kernel, many ABIs.** Compatibility is a property of the process
    personality, not of a second kernel or a user-space emulator.
-2. **Small and legible.** The whole image is 547,432 bytes and boots in
+2. **Small and legible.** The whole image is under 1 MiB and boots in
    milliseconds; every subsystem fits in a file you can read in one sitting.
-   Fixed allocators cap the runtime at 4 MiB of heap, 8 MiB of frames and a
+   Fixed allocators cap the runtime at 24 MiB of heap, 8 MiB of frames and a
    ~3 MiB framebuffer.
 3. **Fail soft.** A bad foreign binary must never take the machine down: faults
    become exit status 139, not a panic.
@@ -448,10 +472,11 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 ## Roadmap
 
-The honest gaps, in rough priority order: a journaling filesystem with
-partitions and multiple disks, ELF dynamic linking, a PE DLL loader, ARM64
-execution for iOS/Android native code, SMP scheduling (the processor list and
-a ticket lock are in place; AP startup is not), a real Wi-Fi radio
-driver, HTTPS/TLS, IPv6 TCP/upstream routing, a graphics stack (GPU acceleration and
-mode setting beyond Bochs VBE), and a capability-based security model. None of these are claimed
-today.
+The honest gaps, in rough priority order: a JavaScript engine for the
+browser, a journaling filesystem with partitions and multiple disks, ELF
+dynamic linking, a PE DLL loader, ARM64 execution for iOS/Android native code,
+SMP scheduling (the processor list and a ticket lock are in place; AP startup
+is not), a real Wi-Fi radio driver, audio, an installer/OS-update path, IPv6
+TCP/upstream routing, a graphics stack (GPU acceleration and mode setting
+beyond Bochs VBE), and a capability-based security model. None of these are
+claimed today.

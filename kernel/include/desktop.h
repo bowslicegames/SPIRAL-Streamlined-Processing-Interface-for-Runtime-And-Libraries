@@ -19,5 +19,6 @@ stream_t *desktop_terminal_stream(void);
 void desktop_status(stream_t *out);
 int  desktop_command(int argc, char **argv, stream_t *out);
 int  desktop_selftest(stream_t *out);
+bool desktop_resize_selftest(void);
 
 #endif /* SPIRAL_DESKTOP_H */

@@ -406,3 +406,23 @@ void kpanic(const char *fmt, ...) {
     arch_halt_forever();
     __builtin_unreachable();
 }
+
+int strcasecmp(const char *a, const char *b) {
+    while (*a && *b) {
+        char x = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char y = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (x != y) return (unsigned char)x - (unsigned char)y;
+        a++; b++;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+int strncasecmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char x = (a[i] >= 'A' && a[i] <= 'Z') ? (char)(a[i] + 32) : a[i];
+        char y = (b[i] >= 'A' && b[i] <= 'Z') ? (char)(b[i] + 32) : b[i];
+        if (x != y) return (unsigned char)x - (unsigned char)y;
+        if (!x) return 0;
+    }
+    return 0;
+}

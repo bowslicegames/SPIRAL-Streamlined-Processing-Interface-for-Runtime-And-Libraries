@@ -12,7 +12,7 @@ typedef long off_t;
 
 #define SPIRAL_NAME    "Spiral OS"
 #define SPIRAL_SYSNAME "Spiral"
-#define SPIRAL_VERSION "1.0.6"
+#define SPIRAL_VERSION "1.1.0"
 #define SPIRAL_ARCH    "x86_64"
 
 #define PAGE_SIZE 4096ULL
@@ -59,6 +59,8 @@ size_t strlen(const char *s);
 size_t strnlen(const char *s, size_t max);
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t n);
+int    strcasecmp(const char *a, const char *b);
+int    strncasecmp(const char *a, const char *b, size_t n);
 char  *strcpy(char *dst, const char *src);
 char  *strncpy(char *dst, const char *src, size_t n);
 char  *strcat(char *dst, const char *src);

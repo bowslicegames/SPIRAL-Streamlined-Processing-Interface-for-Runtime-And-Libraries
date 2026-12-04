@@ -31,6 +31,7 @@
 #include "apps.h"
 #include "ata.h"
 #include "net.h"
+#include "browser.h"
 
 #define PANEL_H    40
 #define TITLE_H    30
@@ -76,6 +77,7 @@ typedef struct {
     bool maximized;
     int scroll;
     bool minimized;
+    int min_w, min_h;
 } window_t;
 
 typedef struct {
@@ -107,6 +109,11 @@ static bool      osk_open;
 static bool      osk_shift;
 static uint64_t  frame_count, pixel_count;
 static int       drag_win = -1, drag_dx, drag_dy;
+static int       resize_win = -1, resize_edges;
+static int       resize_start_x, resize_start_y;
+static rect_t    resize_base;
+static int       snap_preview;     /* 1 left half, 2 right half, 3 maximized */
+static int       cursor_kind;      /* 0 arrow, 1 horizontal, 2 vertical, 3/4 diagonal */
 static bool      in_command;
 static int       want_x, want_y;
 static int       cursor_x, cursor_y;
@@ -201,6 +208,108 @@ static void dirty_win(const window_t *w) {
 
 static int imin(int a, int b) { return a < b ? a : b; }
 static int imax(int a, int b) { return a > b ? a : b; }
+
+/* ------------------------------------------------------------- resizing */
+
+#define EDGE_LEFT   1
+#define EDGE_RIGHT  2
+#define EDGE_TOP    4
+#define EDGE_BOTTOM 8
+
+/* Which border of `w` is under the pointer?  A 5 px band, including the
+ * outside pixel, is the hit area, and corners report two edges at once. */
+static int win_edge_at(const window_t *w, int x, int y) {
+    if (x < w->x - 2 || x > w->x + w->w + 2 || y < w->y - 2 || y > w->y + w->h + 2)
+        return 0;
+    int e = 0;
+    if (x <= w->x + 5) e |= EDGE_LEFT;
+    else if (x >= w->x + w->w - 6) e |= EDGE_RIGHT;
+    if (y <= w->y + 5) e |= EDGE_TOP;
+    else if (y >= w->y + w->h - 6) e |= EDGE_BOTTOM;
+    return e;
+}
+
+/* Pure geometry so the self-test can prove every edge and corner rule. */
+static void resize_calc(int edges, int dx, int dy, int minw, int minh,
+                        const rect_t *base, rect_t *out) {
+    int x = base->x, y = base->y, w = base->w, h = base->h;
+    if (edges & EDGE_LEFT) {
+        int nx = base->x + dx;
+        int nw = base->w - dx;
+        if (nw < minw) { nw = minw; nx = base->x + base->w - minw; }
+        x = nx; w = nw;
+    }
+    if (edges & EDGE_RIGHT) {
+        w = base->w + dx;
+        if (w < minw) w = minw;
+    }
+    if (edges & EDGE_TOP) {
+        int ny = base->y + dy;
+        int nh = base->h - dy;
+        if (nh < minh) { nh = minh; ny = base->y + base->h - minh; }
+        y = ny; h = nh;
+    }
+    if (edges & EDGE_BOTTOM) {
+        h = base->h + dy;
+        if (h < minh) h = minh;
+    }
+    /* Keep the window on the screen: shrink rather than slide off the left
+     * or top edge, and never grow past the work area. */
+    if (x < 0) { w += x; x = 0; }
+    if (y < 4) { h += y - 4; y = 4; }
+    if (w < minw) w = minw;
+    if (h < minh) h = minh;
+    if (x + w > sw) w = sw - x;
+    if (y + h > sh - PANEL_H) h = sh - PANEL_H - y;
+    if (w > sw) w = sw;
+    out->x = x; out->y = y; out->w = w; out->h = h;
+}
+
+static void resize_apply(int px, int py) {
+    if (resize_win < 0) return;
+    window_t *w = &wins[resize_win];
+    rect_t r;
+    int minw = w->min_w > 0 ? w->min_w : 260;
+    int minh = w->min_h > 0 ? w->min_h : 160;
+    resize_calc(resize_edges, px - resize_start_x, py - resize_start_y,
+                minw, minh, &resize_base, &r);
+    if (r.x == w->x && r.y == w->y && r.w == w->w && r.h == w->h) return;
+    dirty_win(w);
+    w->x = r.x; w->y = r.y; w->w = r.w; w->h = r.h;
+    w->maximized = false;
+    dirty_win(w);
+    dirty_full();
+    desktop_present();
+}
+
+bool desktop_resize_selftest(void) {
+    rect_t base = { 100, 100, 400, 300 }, o;
+    int save_w = sw, save_h = sh;
+    sw = 1280;
+    sh = 800;                      /* a work area independent of the boot display */
+    bool ok = true;
+    resize_calc(EDGE_RIGHT, 50, 0, 200, 120, &base, &o);
+    ok = ok && o.x == 100 && o.w == 450 && o.h == 300;
+    resize_calc(EDGE_LEFT, -50, 0, 200, 120, &base, &o);
+    ok = ok && o.x == 50 && o.w == 450;
+    resize_calc(EDGE_LEFT, 500, 0, 200, 120, &base, &o);
+    ok = ok && o.w == 200 && o.x == 300;
+    resize_calc(EDGE_BOTTOM, 0, 40, 200, 120, &base, &o);
+    ok = ok && o.h == 340;
+    resize_calc(EDGE_TOP, 0, 40, 200, 120, &base, &o);
+    ok = ok && o.y == 140 && o.h == 260;
+    resize_calc(EDGE_RIGHT | EDGE_BOTTOM, 20, 30, 200, 120, &base, &o);
+    ok = ok && o.w == 420 && o.h == 330;
+    resize_calc(EDGE_LEFT | EDGE_TOP, -30, -20, 200, 120, &base, &o);
+    ok = ok && o.x == 70 && o.y == 80 && o.w == 430 && o.h == 320;
+    /* Dragging the left edge past the screen edge must clamp to x=0 and
+     * shrink the window by exactly the part that left the screen. */
+    resize_calc(EDGE_LEFT, -150, 0, 200, 120, &base, &o);
+    ok = ok && o.x == 0 && o.w == 500;
+    sw = save_w;
+    sh = save_h;
+    return ok;
+}
 
 static void fill_round(int x, int y, int w, int h, int r, uint32_t color) {
     if (w <= 0 || h <= 0) return;
@@ -1757,554 +1866,317 @@ static void net_key(const in_event *ev) {
 
 /* ------------------------------------------------------------- browser window */
 
-#define BROWSER_TEXT  12288
-#define BROWSER_LINES 640
-#define BROWSER_LINKS 16
-#define BROWSER_HIST  10
+static browser_t *br;
+static char      br_field[256];
+static bool      br_field_active;
+static bool      br_find_active;
+static char      br_find_buf[64];
+static rect_t    br_tab_rect[BROWSER_TABS], br_newtab_btn;
+static rect_t    br_back_btn, br_fwd_btn, br_reload_btn, br_home_btn;
+static rect_t    br_url_rect, br_go_btn, br_star_btn, br_find_btn;
+static rect_t    br_page_rect, br_scroll_rect;
+static rect_t    br_findbar, br_findfield_rect, br_findnext_btn, br_findclose_btn;
+static rect_t    br_mark_rect[3];
+static int       br_mark_n;
 
-static char     browser_url[192];
-static char     browser_field[192];
-static bool     browser_field_active;
-static char     browser_status[128];
-static char     browser_text[BROWSER_TEXT];
-static size_t   browser_len;
-static uint16_t browser_off[BROWSER_LINES];
-static uint16_t browser_n[BROWSER_LINES];
-static int      browser_lines, browser_visible, browser_scroll, browser_wrap;
-static struct { int offset; int line; char url[184]; } browser_links[BROWSER_LINKS];
-static int      browser_nlinks;
-static char     browser_hist[BROWSER_HIST][192];
-static int      browser_hist_count, browser_hist_at = -1;
-static bool     browser_loading;
-static rect_t   browser_back_btn, browser_fwd_btn, browser_home_btn;
-static rect_t   browser_go_btn, browser_url_rect, browser_page_rect;
+static void br_pump(void *ctx) { (void)ctx; desktop_present(); }
 
-static char b_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
-
-static void bput(char c) {
-    if (browser_len + 1 < BROWSER_TEXT) browser_text[browser_len++] = c;
+static void browser_ensure(void) {
+    if (br) return;
+    br = browser_new();
+    if (!br) return;
+    browser_set_pump(br, br_pump, NULL);
+    br_field[0] = 0;
+    br_field_active = false;
 }
 
-static void bputs(const char *s) { while (s && *s) bput(*s++); }
+static const browser_view_t *brv(void) { return br ? browser_view(br) : NULL; }
 
-static bool tag_is(const char *s, size_t n, const char *name) {
-    size_t i = 0;
-    for (; i < n && name[i]; i++)
-        if (b_lower(s[i]) != name[i]) return false;
-    return i == n && name[i] == 0;
+static void text_fit_x(int x, int y, const char *s, uint32_t color, int maxw) {
+    char buf[96];
+    int maxc = maxw / 8;
+    if (maxc < 1) return;
+    if (maxc > (int)sizeof buf - 1) maxc = (int)sizeof buf - 1;
+    int n = 0;
+    for (const char *p = s; *p && n < maxc; p++) buf[n++] = *p;
+    buf[n] = 0;
+    gfx_text(x, y, buf, color, 1);
 }
-
-static bool block_tag(const char *s, size_t n) {
-    static const char *const names[] = { "p", "br", "div", "li", "tr", "ul", "ol",
-        "h1", "h2", "h3", "h4", "h5", "h6", "table", "pre", "title",
-        "section", "article", "header", "footer", "blockquote" };
-    for (size_t i = 0; i < ARRAY_LEN(names); i++)
-        if (tag_is(s, n, names[i])) return true;
-    return false;
-}
-
-static size_t tag_end_of(const char *h, size_t len, size_t i) {
-    char quote = 0;
-    for (; i < len; i++) {
-        char c = h[i];
-        if (quote) { if (c == quote) quote = 0; }
-        else if (c == '"' || c == '\'') quote = c;
-        else if (c == '>') return i;
-    }
-    return len;
-}
-
-static bool find_href(const char *t, size_t n, char *out, size_t cap) {
-    for (size_t i = 0; i + 4 < n; i++) {
-        if (b_lower(t[i]) != 'h' || b_lower(t[i + 1]) != 'r' || b_lower(t[i + 2]) != 'e' ||
-            b_lower(t[i + 3]) != 'f') continue;
-        size_t j = i + 4;
-        while (j < n && (t[j] == ' ' || t[j] == '\t')) j++;
-        if (j >= n || t[j] != '=') continue;
-        j++;
-        while (j < n && (t[j] == ' ' || t[j] == '\t')) j++;
-        if (j >= n) return false;
-        char q = (t[j] == '"' || t[j] == '\'') ? t[j++] : 0;
-        size_t k = 0;
-        while (j < n && k + 1 < cap && (q ? t[j] != q : t[j] != ' ' && t[j] != '>')) {
-            char c = t[j++];
-            if (c == '&') {
-                if (j + 2 < n && t[j] == 'a' && t[j + 1] == 'm' && t[j + 2] == 'p') {
-                    c = '&'; j += 3;
-                    if (j < n && t[j] == ';') j++;
-                }
-            }
-            out[k++] = c;
-        }
-        out[k] = 0;
-        return k > 0;
-    }
-    return false;
-}
-
-static size_t skip_element(const char *h, size_t len, size_t from, const char *name) {
-    size_t nl = strlen(name);
-    for (size_t i = from; i + nl + 2 < len; i++) {
-        if (h[i] != '<' || h[i + 1] != '/') continue;
-        size_t j = 0;
-        while (j < nl && b_lower(h[i + 2 + j]) == name[j]) j++;
-        if (j != nl) continue;
-        size_t k = i + 2 + nl;
-        while (k < len && h[k] != '>') k++;
-        return k < len ? k + 1 : len;
-    }
-    return len;
-}
-
-static bool decode_entity(const char *h, size_t len, size_t *i, char *out) {
-    size_t j = *i + 1, end = j;
-    while (end < len && end - j < 8 && h[end] != ';') end++;
-    if (end >= len || end - j > 8 || h[end] != ';') return false;
-    size_t n = end - j;
-    char c = 0;
-    if (n == 3 && !strncmp(h + j, "amp", 3)) c = '&';
-    else if (n == 2 && !strncmp(h + j, "lt", 2)) c = '<';
-    else if (n == 2 && !strncmp(h + j, "gt", 2)) c = '>';
-    else if (n == 4 && !strncmp(h + j, "quot", 4)) c = '"';
-    else if (n == 4 && !strncmp(h + j, "apos", 4)) c = '\'';
-    else if (n == 4 && !strncmp(h + j, "nbsp", 4)) c = ' ';
-    else if (n >= 2 && h[j] == '#') {
-        int v = 0;
-        for (size_t k = j + 1; k < end; k++) {
-            char d = h[k];
-            if (d < '0' || d > '9') return false;
-            v = v * 10 + (d - '0');
-        }
-        if (v < 32 || v > 126) return false;
-        c = (char)v;
-    }
-    if (!c) return false;
-    *out = c;
-    *i = end;
-    return true;
-}
-
-/* Strip markup, decode entities and record the anchors for clickable links. */
-static void browser_clean(const char *h, size_t len) {
-    browser_len = 0;
-    browser_nlinks = 0;
-    int pending = 0;
-    bool in_link = false;
-    int link_at = 0;
-    char link_url[184] = "";
-
-    for (size_t i = 0; i < len;) {
-        char c = h[i];
-        if (c == '<') {
-            size_t j = i + 1;
-            if (j < len && h[j] == '!') {
-                while (j < len && h[j] != '>') j++;
-                i = j < len ? j + 1 : len;
-                continue;
-            }
-            bool closing = j < len && h[j] == '/';
-            size_t ns = j + (closing ? 1 : 0);
-            j = ns;
-            while (j < len && ((h[j] >= 'a' && h[j] <= 'z') || (h[j] >= 'A' && h[j] <= 'Z') ||
-                               (h[j] >= '0' && h[j] <= '9'))) j++;
-            size_t nl = j - ns;
-            size_t te = tag_end_of(h, len, j);
-            if (nl && tag_is(h + ns, nl, "script") && !closing) {
-                i = skip_element(h, len, te + 1, "script");
-                continue;
-            }
-            if (nl && tag_is(h + ns, nl, "style") && !closing) {
-                i = skip_element(h, len, te + 1, "style");
-                continue;
-            }
-            if (nl && tag_is(h + ns, nl, "a")) {
-                if (closing) {
-                    if (in_link && link_url[0] && browser_nlinks < BROWSER_LINKS) {
-                        browser_links[browser_nlinks].offset = link_at;
-                        browser_links[browser_nlinks].line = -1;
-                        strncpy(browser_links[browser_nlinks].url, link_url,
-                                sizeof browser_links[0].url - 1);
-                        browser_links[browser_nlinks].url[sizeof browser_links[0].url - 1] = 0;
-                        browser_nlinks++;
-                    }
-                    in_link = false;
-                    link_url[0] = 0;
-                } else if (find_href(h + j, te > j ? te - j : 0, link_url, sizeof link_url)) {
-                    /* The anchor text lands after any pending block newlines, so
-                     * flush them first or the recorded offset points a line up. */
-                    for (int k = 0; k < pending; k++) bput('\n');
-                    pending = 0;
-                    in_link = true;
-                    link_at = (int)browser_len;
-                }
-            } else if (nl && block_tag(h + ns, nl)) {
-                if (pending < 2) pending++;
-            }
-            i = te < len ? te + 1 : len;
-            continue;
-        }
-        if (c == '&') {
-            char out = 0;
-            size_t at = i;
-            if (decode_entity(h, len, &at, &out)) {
-                if (out == ' ') {
-                    if (browser_len && browser_text[browser_len - 1] != ' ' &&
-                        browser_text[browser_len - 1] != '\n') bput(' ');
-                } else {
-                    for (int k = 0; k < pending; k++) bput('\n');
-                    pending = 0;
-                    bput(out);
-                }
-                i = at + 1;
-                continue;
-            }
-        }
-        if (c == '\r') { i++; continue; }
-        if (c == '\n' || c == '\t') c = ' ';
-        if (c == ' ') {
-            if (browser_len && browser_text[browser_len - 1] != ' ' &&
-                browser_text[browser_len - 1] != '\n') bput(' ');
-        } else {
-            for (int k = 0; k < pending; k++) bput('\n');
-            pending = 0;
-            bput(c);
-        }
-        i++;
-    }
-    while (browser_len && browser_text[browser_len - 1] == ' ') browser_len--;
-    browser_wrap = 0;
-}
-
-static bool link_on_line(int line) {
-    for (int i = 0; i < browser_nlinks; i++)
-        if (browser_links[i].line == line) return true;
-    return false;
-}
-
-static void browser_wrap_now(int cols) {
-    if (cols < 24) cols = 24;
-    browser_wrap = cols;
-    browser_lines = 0;
-    size_t i = 0;
-    while (i < browser_len && browser_lines < BROWSER_LINES) {
-        while (i < browser_len && (browser_text[i] == ' ' || browser_text[i] == '\n')) i++;
-        if (i >= browser_len) break;
-        size_t start = i, end = i, last_space = 0;
-        while (end < browser_len && browser_text[end] != '\n' && (int)(end - start) < cols) {
-            if (browser_text[end] == ' ') last_space = end;
-            end++;
-        }
-        if (end < browser_len && browser_text[end] != '\n' && last_space > start) end = last_space;
-        if (end == start) { i++; continue; }
-        browser_off[browser_lines] = (uint16_t)start;
-        browser_n[browser_lines] = (uint16_t)(end - start);
-        browser_lines++;
-        i = end;
-        while (i < browser_len && browser_text[i] == ' ') i++;
-        if (i < browser_len && browser_text[i] == '\n') i++;
-    }
-    for (int l = 0; l < browser_nlinks; l++) {
-        int off = browser_links[l].offset;
-        int line = -1;
-        for (int i2 = 0; i2 < browser_lines; i2++)
-            if (off >= browser_off[i2] && off < browser_off[i2] + browser_n[i2]) {
-                line = i2;
-                break;
-            }
-        browser_links[l].line = line;
-    }
-}
-
-static void browser_hist_push(const char *url) {
-    if (browser_hist_at >= 0 && !strcmp(browser_hist[browser_hist_at], url)) return;
-    if (browser_hist_at + 1 < browser_hist_count) browser_hist_count = browser_hist_at + 1;
-    if (browser_hist_count >= BROWSER_HIST) {
-        memmove(browser_hist[0], browser_hist[1], sizeof browser_hist[0] * (BROWSER_HIST - 1));
-        browser_hist_count = BROWSER_HIST - 1;
-        browser_hist_at = browser_hist_count - 1;
-    }
-    strncpy(browser_hist[browser_hist_count], url, sizeof browser_hist[0] - 1);
-    browser_hist[browser_hist_count][sizeof browser_hist[0] - 1] = 0;
-    browser_hist_count++;
-    browser_hist_at = browser_hist_count - 1;
-}
-
-static bool browser_normalize(const char *in, char *out, size_t cap) {
-    while (*in == ' ') in++;
-    if (!*in) return false;
-    if (!strncmp(in, "http://", 7)) {
-        strncpy(out, in, cap - 1);
-        out[cap - 1] = 0;
-        return true;
-    }
-    if (strstr(in, "://")) return false;
-    ksnprintf(out, cap, "http://%s", in);
-    return true;
-}
-
-static bool browser_resolve(const char *base, const char *href, char *out, size_t cap) {
-    if (!href || !href[0] || href[0] == '#') return false;
-    if (!strncmp(href, "http://", 7)) {
-        strncpy(out, href, cap - 1);
-        out[cap - 1] = 0;
-        return true;
-    }
-    if (!strncmp(href, "//", 2)) {
-        ksnprintf(out, cap, "http:%s", href);
-        return true;
-    }
-    const char *scheme = strstr(base, "://");
-    if (!scheme) return false;
-    const char *host = scheme + 3;
-    const char *slash = strchr(host, '/');
-    size_t host_len = slash ? (size_t)(slash - base) : strlen(base);
-    if (href[0] == '/') {
-        ksnprintf(out, cap, "%.*s%s", (int)host_len, base, href);
-    } else if (slash) {
-        const char *last = strrchr(base, '/');
-        size_t dir = (last && (size_t)(last - base) >= host_len) ?
-                     (size_t)(last - base) + 1 : host_len;
-        ksnprintf(out, cap, "%.*s%s", (int)dir, base, href);
-    } else {
-        ksnprintf(out, cap, "%s/%s", base, href);
-    }
-    return true;
-}
-
-static void browser_navigate(const char *raw, bool record);
-
-static void browser_navigate(const char *raw, bool record) {
-    char url[192];
-    if (!browser_normalize(raw, url, sizeof url)) {
-        strcpy(browser_status, "only http:// addresses are supported");
-        dirty_win(&wins[W_BROWSER]);
-        return;
-    }
-    char *frag = strchr(url, '#');
-    if (frag) *frag = 0;   /* fragments are not sent to the server */
-    strncpy(browser_url, url, sizeof browser_url - 1);
-    browser_url[sizeof browser_url - 1] = 0;
-    strncpy(browser_field, url, sizeof browser_field - 1);
-    browser_field[sizeof browser_field - 1] = 0;
-    browser_loading = true;
-    strcpy(browser_status, "loading...");
-    browser_scroll = 0;
-    dirty_win(&wins[W_BROWSER]);
-    desktop_present();
-
-    static char raw_body[BROWSER_TEXT];
-    size_t n = 0;
-    int status = 0;
-    char ct[48] = "";
-    int rc = http_fetch(url, raw_body, sizeof raw_body - 1, &n, &status, ct, sizeof ct);
-    if (n >= sizeof raw_body) n = sizeof raw_body - 1;
-    raw_body[n] = 0;
-    browser_len = 0;
-    if (rc < 0) {
-        ksnprintf(browser_status, sizeof browser_status, "could not load %s", url);
-        bputs("Could not load ");
-        bputs(url);
-        bputs("\n\n");
-        if (status)
-            bputs("The server answered with an error status. Check the path.");
-        else
-            bputs("No response arrived. Check the address, then look at the Network "
-                  "window: adapter, address, gateway and firewall.");
-        browser_wrap = 0;
-        browser_loading = false;
-        dirty_win(&wins[W_BROWSER]);
-        desktop_present();
-        return;
-    }
-    if (record) browser_hist_push(url);
-    ksnprintf(browser_status, sizeof browser_status, "HTTP %d  -  %lu bytes  -  %s", status,
-              (unsigned long)n, ct[0] ? ct : "unknown type");
-    browser_clean(raw_body, n);
-    browser_scroll = 0;
-    browser_loading = false;
-    dirty_win(&wins[W_BROWSER]);
-    desktop_present();
-}
-
-static void browser_hist_move(int step) {
-    int at = browser_hist_at + step;
-    if (at < 0 || at >= browser_hist_count) return;
-    browser_hist_at = at;
-    browser_navigate(browser_hist[at], false);
-}
-
-static void browser_home(void) {
-    const net_info_t *ni = net_info();
-    char ip[20];
-    net_format_ip(ip, sizeof ip, ni->ip);
-    static char home[2048];
-    if (ni->present && (ni->ip[0] | ni->ip[1] | ni->ip[2] | ni->ip[3]))
-        ksnprintf(home, sizeof home,
-            "<h1>Spiral Browser</h1>"
-            "<p>Type an address in the bar above and press Enter. This is a text "
-            "browser: pages are shown as plain text, links are blue, and the "
-            "mouse wheel scrolls.</p>"
-            "<p>Quick links</p>"
-            "<ul><li><a href=\"http://example.com/\">example.com</a> - a public test page</li>"
-            "<li><a href=\"http://example.org/\">example.org</a> - another</li></ul>"
-            "<p>This machine is %s. To serve your own pages, open Network, start "
-            "the web server, then open http://%s:8080/ from another computer.</p>",
-            ip, ip);
-    else
-        strcpy(home, "<h1>Spiral Browser</h1><p>No network address yet. Open the Network "
-                     "window to check the adapter and bring up DHCP.</p>");
-    browser_clean(home, strlen(home));
-    browser_url[0] = 0;
-    browser_field[0] = 0;
-    strcpy(browser_status, "start page");
-    browser_scroll = 0;
-}
-
-static void browser_layout(window_t *w) {
-    int cx = w->x + 1, cy = w->y + TITLE_H, cw = w->w - 2, ch = w->h - TITLE_H - 1;
-    gfx_fill(cx, cy, cw, ch, C_CARD);
-    int y = cy + 8;
-    browser_back_btn = (rect_t){ cx + 10, y, 26, 22 };
-    browser_fwd_btn = (rect_t){ cx + 40, y, 26, 22 };
-    browser_home_btn = (rect_t){ cx + 70, y, 42, 22 };
-    browser_go_btn = (rect_t){ cx + cw - 52, y, 42, 22 };
-    browser_url_rect = (rect_t){ cx + 118, y, cw - 118 - 60, 22 };
-    net_button(browser_back_btn, "<", 0x1d3a52);
-    net_button(browser_fwd_btn, ">", 0x1d3a52);
-    net_button(browser_home_btn, "Home", 0x1d3a52);
-    net_button(browser_go_btn, "Go", 0x1d3a52);
-    const char *bar = browser_field_active ? browser_field : browser_url;
-    net_field_draw(browser_url_rect, bar, browser_field_active);
-    if (!bar[0])
-        gfx_text(browser_url_rect.x + 5, browser_url_rect.y + 7, "type an address and press Enter",
-                 C_MUTED, 1);
-    y += 27;
-    const char *st = browser_loading ? "loading..." : browser_status;
-    gfx_text(cx + 10, y, st, browser_loading ? C_WARN : C_DIM, 1);
-    y += 12;
-    browser_page_rect = (rect_t){ cx + 1, y, cw - 2, cy + ch - y - 1 };
-    if (browser_page_rect.h < 20) browser_page_rect.h = 20;
-    gfx_fill(browser_page_rect.x, browser_page_rect.y, browser_page_rect.w, browser_page_rect.h,
-             0xf3f1ea);
-    int cols = (browser_page_rect.w - 16) / 8;
-    if (cols != browser_wrap) browser_wrap_now(cols);
-    browser_visible = (browser_page_rect.h - 10) / 10;
-    if (browser_visible < 1) browser_visible = 1;
-    int maxscroll = browser_lines - browser_visible;
-    if (maxscroll < 0) maxscroll = 0;
-    if (browser_scroll > maxscroll) browser_scroll = maxscroll;
-    if (browser_scroll < 0) browser_scroll = 0;
-
-    for (int i = 0; i < browser_visible && browser_scroll + i < browser_lines; i++) {
-        int line = browser_scroll + i;
-        int ly = browser_page_rect.y + 6 + i * 10;
-        if (ly + 8 > browser_page_rect.y + browser_page_rect.h) break;
-        bool link = link_on_line(line);
-        char buf[256];
-        size_t len = browser_n[line];
-        if (len >= sizeof buf) len = sizeof buf - 1;
-        memcpy(buf, browser_text + browser_off[line], len);
-        buf[len] = 0;
-        gfx_text(browser_page_rect.x + 8, ly, buf, link ? 0x1a4fd6 : 0x1b1b1b, 1);
-        if (link) gfx_hline(browser_page_rect.x + 8, ly + 8, (int)len * 8, 0x1a4fd6);
-    }
-    if (browser_lines > browser_visible) {
-        char pos[32];
-        ksnprintf(pos, sizeof pos, "%d-%d of %d", browser_scroll + 1,
-                  imin(browser_scroll + browser_visible, browser_lines), browser_lines);
-        gfx_text(browser_go_btn.x - 96, cy + 15, pos, C_MUTED, 1);
-    }
-}
-
-static void draw_browser(window_t *w) { browser_layout(w); }
 
 static void browser_scroll_by(int d) {
-    browser_scroll += d;
-    int maxscroll = browser_lines - browser_visible;
-    if (maxscroll < 0) maxscroll = 0;
-    if (browser_scroll > maxscroll) browser_scroll = maxscroll;
-    if (browser_scroll < 0) browser_scroll = 0;
-    dirty_win(&wins[W_BROWSER]);
+    const browser_view_t *v = brv();
+    if (!v) return;
+    browser_scroll_to(br, v->scroll + d * 40);
 }
 
-static void browser_click(window_t *w, int x, int y) {
-    (void)w;
-    if (ui_hit(browser_back_btn, x, y)) { browser_hist_move(-1); return; }
-    if (ui_hit(browser_fwd_btn, x, y)) { browser_hist_move(1); return; }
-    if (ui_hit(browser_home_btn, x, y)) {
-        browser_home();
-        dirty_win(&wins[W_BROWSER]);
+static void draw_browser(window_t *w) {
+    browser_ensure();
+    const browser_view_t *v = brv();
+    if (!v) {
+        gfx_fill(w->x + 1, w->y + TITLE_H, w->w - 2, w->h - TITLE_H - 1, C_CARD);
+        gfx_text(w->x + 20, w->y + TITLE_H + 20, "The browser could not start (out of memory)",
+                 C_ERR, 1);
         return;
     }
-    if (ui_hit(browser_go_btn, x, y)) {
-        browser_field_active = false;
-        browser_navigate(browser_field, true);
+    wins[W_BROWSER].title = v->title;
+    int cx = w->x + 1, cy = w->y + TITLE_H, cw = w->w - 2, ch = w->h - TITLE_H - 1;
+    gfx_fill(cx, cy, cw, ch, C_CARD);
+    int y = cy + 4;
+
+    /* tabs */
+    int tabw = (cw - 34) / BROWSER_TABS;
+    if (tabw < 60) tabw = 60;
+    for (int i = 0; i < BROWSER_TABS; i++) {
+        br_tab_rect[i] = (rect_t){ cx + 4 + i * tabw, y, tabw - 4, 22 };
+        if (i >= v->tabs) { br_tab_rect[i].w = 0; continue; }
+        bool act = i == v->active;
+        gfx_fill(br_tab_rect[i].x, br_tab_rect[i].y, br_tab_rect[i].w, 22,
+                 act ? 0x223a52 : 0x141e2c);
+        gfx_hline(br_tab_rect[i].x, br_tab_rect[i].y + 21, br_tab_rect[i].w,
+                  act ? C_ACCENT : 0x26344a);
+        text_fit_x(br_tab_rect[i].x + 6, br_tab_rect[i].y + 7, v->tab_title[i],
+                   act ? 0xffffff : C_DIM, br_tab_rect[i].w - 26);
+        if (act) draw_x_glyph(br_tab_rect[i].x + br_tab_rect[i].w - 13,
+                              br_tab_rect[i].y + 8, C_DIM);
+    }
+    br_newtab_btn = (rect_t){ cx + 4 + v->tabs * tabw, y, 22, 22 };
+    gfx_fill(br_newtab_btn.x, br_newtab_btn.y, 22, 22, 0x141e2c);
+    gfx_text(br_newtab_btn.x + 7, br_newtab_btn.y + 7, "+", C_ACCENT, 1);
+    y += 25;
+
+    /* toolbar */
+    br_back_btn = (rect_t){ cx + 6, y, 24, 22 };
+    br_fwd_btn = (rect_t){ cx + 33, y, 24, 22 };
+    br_reload_btn = (rect_t){ cx + 60, y, 26, 22 };
+    br_home_btn = (rect_t){ cx + 89, y, 30, 22 };
+    net_button(br_back_btn, "<", v->can_back ? 0x24425e : 0x151f2c);
+    net_button(br_fwd_btn, ">", v->can_fwd ? 0x24425e : 0x151f2c);
+    net_button(br_reload_btn, v->loading ? "x" : "R", 0x1d3a52);
+    net_button(br_home_btn, "H", 0x1d3a52);
+    br_star_btn = (rect_t){ cx + cw - 92, y, 24, 22 };
+    br_find_btn = (rect_t){ cx + cw - 64, y, 26, 22 };
+    br_go_btn = (rect_t){ cx + cw - 34, y, 28, 22 };
+    br_url_rect = (rect_t){ cx + 124, y, cw - 124 - 100, 22 };
+    net_button(br_star_btn, browser_bookmarked(br) ? "*" : ".", 0x1d3a52);
+    net_button(br_find_btn, "F", 0x1d3a52);
+    net_button(br_go_btn, "Go", 0x1d3a52);
+    const char *bar = br_field_active ? br_field : v->url;
+    net_field_draw(br_url_rect, bar, br_field_active);
+    if (!bar[0])
+        gfx_text(br_url_rect.x + 5, br_url_rect.y + 7,
+                 "Search or type a web address", C_MUTED, 1);
+    /* A padlock is drawn only when the connection really authenticated. */
+    if (v->secure)
+        gfx_text(br_url_rect.x + br_url_rect.w - 11, br_url_rect.y + 7, "S", C_OK, 1);
+    y += 27;
+
+    /* status */
+    char status[220];
+    if (v->find_open && v->find_total)
+        ksnprintf(status, sizeof status, "%s   |   match %d of %d", v->status,
+                  v->find_pos, v->find_total);
+    else
+        ksnprintf(status, sizeof status, "%s", v->status);
+    gfx_text(cx + 8, y, status, v->failed ? C_ERR : (v->secure ? C_OK : C_DIM), 1);
+    if (v->secure && v->cipher[0])
+        gfx_text(cx + cw - 8 - (int)strlen(v->cipher) * 8, y, v->cipher, C_OK, 1);
+    y += 13;
+
+    /* bookmarks strip */
+    br_mark_n = browser_mark_count(br);
+    int shown = br_mark_n < 3 ? br_mark_n : 3;
+    for (int i = 0; i < shown; i++) {
+        int mw = (cw - 16) / shown;
+        br_mark_rect[i] = (rect_t){ cx + 8 + i * mw, y, mw - 4, 16 };
+        gfx_fill(br_mark_rect[i].x, br_mark_rect[i].y, br_mark_rect[i].w, 16, 0x121b28);
+        text_fit_x(br_mark_rect[i].x + 4, br_mark_rect[i].y + 4,
+                   browser_mark_title(br, i), C_ACCENT, br_mark_rect[i].w - 8);
+    }
+    if (shown) y += 19;
+
+    br_page_rect = (rect_t){ cx + 1, y, cw - 2, cy + ch - y - 1 };
+    if (br_page_rect.h < 40) br_page_rect.h = 40;
+    if (br_page_rect.w < 40) br_page_rect.w = 40;
+    browser_set_viewport(br, br_page_rect.w, br_page_rect.h);
+    browser_paint(br, br_page_rect.x, br_page_rect.y, br_page_rect.w, br_page_rect.h);
+    gfx_frame(br_page_rect.x - 1, br_page_rect.y - 1, br_page_rect.w + 2, br_page_rect.h + 2,
+              0x1c2737);
+
+    /* scrollbar */
+    br_scroll_rect = (rect_t){ br_page_rect.x + br_page_rect.w - 9, br_page_rect.y, 9,
+                               br_page_rect.h };
+    int content = v->content_h * v->zoom / 100;
+    if (content > br_page_rect.h) {
+        gfx_fill(br_scroll_rect.x, br_scroll_rect.y, 9, br_page_rect.h, 0xe4e0d6);
+        int thumb = br_page_rect.h * br_page_rect.h / content;
+        if (thumb < 24) thumb = 24;
+        int maxscroll = content - br_page_rect.h;
+        int pos = maxscroll > 0 ? (br_page_rect.h - thumb) * v->scroll / maxscroll : 0;
+        if (pos < 0) pos = 0;
+        if (pos > br_page_rect.h - thumb) pos = br_page_rect.h - thumb;
+        ui_fill_round(br_scroll_rect.x + 2, br_scroll_rect.y + pos, 5, thumb, 2, 0x8d8878);
+    }
+
+    /* find bar overlays the bottom of the page */
+    if (v->find_open) {
+        br_findbar = (rect_t){ br_page_rect.x + 16, br_page_rect.y + br_page_rect.h - 38,
+                               br_page_rect.w - 32, 30 };
+        if (br_findbar.w > 420) { br_findbar.x += (br_findbar.w - 420) / 2; br_findbar.w = 420; }
+        gfx_fill(br_findbar.x, br_findbar.y, br_findbar.w, br_findbar.h, 0x122033);
+        gfx_frame(br_findbar.x, br_findbar.y, br_findbar.w, br_findbar.h, C_ACCENT);
+        br_findfield_rect = (rect_t){ br_findbar.x + 6, br_findbar.y + 5, br_findbar.w - 108, 20 };
+        gfx_fill(br_findfield_rect.x, br_findfield_rect.y, br_findfield_rect.w, 20, 0xf3f1ea);
+        gfx_text(br_findfield_rect.x + 4, br_findfield_rect.y + 6,
+                 br_find_buf[0] ? br_find_buf : "find in page", 
+                 br_find_buf[0] ? 0x111111 : 0x9a9488, 1);
+        br_findnext_btn = (rect_t){ br_findbar.x + br_findbar.w - 96, br_findbar.y + 5, 54, 20 };
+        br_findclose_btn = (rect_t){ br_findbar.x + br_findbar.w - 38, br_findbar.y + 5, 26, 20 };
+        net_button(br_findnext_btn, "Next", 0x24425e);
+        net_button(br_findclose_btn, "x", 0x24425e);
+        if (v->find_total)
+            gfx_text(br_findbar.x + 6, br_findbar.y + br_findbar.h + 3,
+                     "Enter for the next match", C_MUTED, 1);
+    }
+}
+
+static void ui_browser_click(window_t *w, int x, int y) {
+    browser_ensure();
+    const browser_view_t *v = brv();
+    if (!v) return;
+    for (int i = 0; i < v->tabs; i++) {
+        if (!ui_hit(br_tab_rect[i], x, y)) continue;
+        if (i == v->active && x >= br_tab_rect[i].x + br_tab_rect[i].w - 18) {
+            browser_close_tab(br);
+            return;
+        }
+        browser_select_tab(br, i);
         return;
     }
-    if (ui_hit(browser_url_rect, x, y)) {
-        browser_field_active = true;
-        if (!browser_field[0]) {
-            strncpy(browser_field, browser_url, sizeof browser_field - 1);
-            browser_field[sizeof browser_field - 1] = 0;
+    if (ui_hit(br_newtab_btn, x, y)) { browser_new_tab(br); return; }
+    if (ui_hit(br_back_btn, x, y)) { browser_back(br); return; }
+    if (ui_hit(br_fwd_btn, x, y)) { browser_forward(br); return; }
+    if (ui_hit(br_reload_btn, x, y)) {
+        if (v->loading) browser_stop(br); else browser_reload(br);
+        return;
+    }
+    if (ui_hit(br_home_btn, x, y)) { browser_home(br); return; }
+    if (ui_hit(br_star_btn, x, y)) { browser_toggle_bookmark(br); return; }
+    if (ui_hit(br_find_btn, x, y)) { browser_find_open(br, true); br_find_active = true; return; }
+    if (ui_hit(br_go_btn, x, y)) {
+        br_field_active = false;
+        browser_go(br, br_field[0] ? br_field : brv()->url);
+        return;
+    }
+    if (ui_hit(br_url_rect, x, y)) {
+        br_field_active = true;
+        br_find_active = false;
+        ksnprintf(br_field, sizeof br_field, "%s", brv()->url);
+        return;
+    }
+    for (int i = 0; i < br_mark_n && i < 3; i++)
+        if (ui_hit(br_mark_rect[i], x, y)) { browser_open_mark(br, i); return; }
+    if (v->find_open && ui_hit(br_findfield_rect, x, y)) { br_find_active = true; return; }
+    if (v->find_open && ui_hit(br_findnext_btn, x, y)) { browser_find_next(br); return; }
+    if (v->find_open && ui_hit(br_findclose_btn, x, y)) {
+        browser_find_open(br, false);
+        br_find_active = false;
+        return;
+    }
+    if (ui_hit(br_scroll_rect, x, y)) {
+        int content = v->content_h * v->zoom / 100;
+        int maxscroll = content - br_page_rect.h;
+        if (maxscroll > 0) {
+            int rel = y - br_page_rect.y;
+            browser_scroll_to(br, rel * maxscroll / br_page_rect.h);
+        }
+        return;
+    }
+    if (ui_hit(br_page_rect, x, y)) {
+        br_field_active = false;
+        br_find_active = false;
+        browser_click(br, x - br_page_rect.x, y - br_page_rect.y);
+        return;
+    }
+    br_field_active = false;
+    br_find_active = false;
+}
+
+static void ui_browser_key(const in_event *ev) {
+    browser_ensure();
+    const browser_view_t *v = brv();
+    if (!v) return;
+    if (br_find_active) {
+        size_t n = strlen(br_find_buf);
+        if (ev->type == IN_CHAR) {
+            if (n + 1 < sizeof br_find_buf) {
+                br_find_buf[n] = ev->ch;
+                br_find_buf[n + 1] = 0;
+                browser_find_set(br, br_find_buf);
+            }
+        } else if (ev->type == IN_BACKSPACE) {
+            if (n) br_find_buf[n - 1] = 0;
+            browser_find_set(br, br_find_buf);
+        } else if (ev->type == IN_ENTER) {
+            browser_find_next(br);
+        } else if (ev->type == IN_ESC) {
+            br_find_active = false;
+            browser_find_open(br, false);
         }
         dirty_win(&wins[W_BROWSER]);
         return;
     }
-    browser_field_active = false;
-    if (ui_hit(browser_page_rect, x, y)) {
-        int line = browser_scroll + (y - (browser_page_rect.y + 6)) / 10;
-        for (int i = 0; i < browser_nlinks; i++)
-            if (browser_links[i].line == line && browser_links[i].url[0]) {
-                char abs[192];
-                if (browser_resolve(browser_url, browser_links[i].url, abs, sizeof abs))
-                    browser_navigate(abs, true);
-                return;
-            }
-    }
-    dirty_win(&wins[W_BROWSER]);
-}
-
-static void browser_key(const in_event *ev) {
-    if (browser_field_active) {
-        size_t len = strlen(browser_field);
+    if (br_field_active) {
+        size_t len = strlen(br_field);
         if (ev->type == IN_CHAR) {
-            if (len + 1 < sizeof browser_field) {
-                browser_field[len] = ev->ch;
-                browser_field[len + 1] = 0;
+            if (len + 1 < sizeof br_field) {
+                br_field[len] = ev->ch;
+                br_field[len + 1] = 0;
             }
         } else if (ev->type == IN_BACKSPACE) {
-            if (len) browser_field[len - 1] = 0;
+            if (len) br_field[len - 1] = 0;
         } else if (ev->type == IN_ENTER) {
-            browser_field_active = false;
-            browser_navigate(browser_field, true);
+            br_field_active = false;
+            browser_go(br, br_field);
             return;
         } else if (ev->type == IN_ESC) {
-            browser_field_active = false;
+            br_field_active = false;
         }
         dirty_win(&wins[W_BROWSER]);
         return;
     }
     switch (ev->type) {
-    case IN_UP: browser_scroll_by(-1); break;
-    case IN_DOWN: browser_scroll_by(1); break;
-    case IN_HOME: browser_scroll_by(-browser_lines); break;
-    case IN_END: browser_scroll_by(browser_lines); break;
-    case IN_LEFT: browser_hist_move(-1); break;
-    case IN_RIGHT: browser_hist_move(1); break;
-    case IN_ENTER:
-        browser_field_active = true;
-        strncpy(browser_field, browser_url, sizeof browser_field - 1);
-        browser_field[sizeof browser_field - 1] = 0;
-        dirty_win(&wins[W_BROWSER]);
+    case IN_CTRL_L:
+        br_field_active = true;
+        br_find_active = false;
+        ksnprintf(br_field, sizeof br_field, "%s", v->url);
+        break;
+    case IN_CTRL_D: browser_toggle_bookmark(br); break;
+    case IN_CTRL_S: browser_download(br); break;
+    case IN_F12:
+        browser_find_open(br, true);
+        br_find_active = true;
+        br_find_buf[0] = 0;
         break;
     case IN_CHAR:
-        browser_field_active = true;
-        browser_field[0] = ev->ch;
-        browser_field[1] = 0;
-        dirty_win(&wins[W_BROWSER]);
+        if (ev->ch == '/') {
+            browser_find_open(br, true);
+            br_find_active = true;
+            br_find_buf[0] = 0;
+        } else if (ev->ch == '+') {
+            browser_zoom(br, 1);
+        } else if (ev->ch == '-') {
+            browser_zoom(br, -1);
+        } else {
+            br_field_active = true;
+            br_field[0] = ev->ch;
+            br_field[1] = 0;
+        }
         break;
-    default: break;
+    default:
+        browser_key(br, ev);
+        break;
     }
+    dirty_win(&wins[W_BROWSER]);
 }
 
 /* ---------------------------------------------------------------- toasts */
@@ -2721,8 +2593,7 @@ static void open_window(int idx) {
     zorder[zcount++] = idx;
     if (idx == W_FILES) files_rebuild();
     if (idx == W_NET) net_fields_reset();
-    if (idx == W_BROWSER && browser_len == 0) browser_home();
-    if (idx == W_BROWSER) browser_field_active = false;
+    if (idx == W_BROWSER) { browser_ensure(); br_field_active = false; }
     dirty_full();
 }
 
@@ -2758,6 +2629,7 @@ static void minimize_window(int idx) {
 
 static void toggle_maximize(int idx) {
     window_t *w = &wins[idx];
+    resize_win = -1;
     w->minimized = false;
     if (!w->maximized) {
         w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
@@ -2773,10 +2645,48 @@ static void toggle_maximize(int idx) {
 
 /* ---------------------------------------------------------------- cursor */
 
-static void cursor_shape(int x, int y, uint32_t color) {
+static void cursor_arrow(int x, int y, uint32_t color) {
     for (int r = 0; r < 11; r++) gfx_hline(x, y + r, r + 1, color);
     gfx_fill(x + 3, y + 11, 3, 7, color);
     gfx_fill(x + 2, y + 11, 1, 2, color);
+}
+
+static void cursor_shape(int x, int y, uint32_t color) {
+    switch (cursor_kind) {
+    case 1:
+        gfx_hline(x + 2, y + 8, 12, color);
+        gfx_vline(x, y + 5, 7, color);
+        gfx_vline(x + 15, y + 5, 7, color);
+        gfx_hline(x, y + 4, 4, color);
+        gfx_hline(x + 12, y + 4, 4, color);
+        break;
+    case 2:
+        gfx_vline(x + 8, y + 2, 14, color);
+        gfx_hline(x + 5, y, 7, color);
+        gfx_hline(x + 5, y + 17, 7, color);
+        gfx_vline(x + 4, y + 1, 2, color);
+        gfx_vline(x + 12, y + 1, 2, color);
+        break;
+    case 3:
+        for (int i = 0; i < 12; i++) {
+            gfx_put(x + 2 + i, y + 4 + i, color);
+            gfx_put(x + 1 + i, y + 4 + i, color);
+        }
+        gfx_hline(x, y + 3, 4, color);
+        gfx_vline(x + 14, y + 12, 4, color);
+        break;
+    case 4:
+        for (int i = 0; i < 12; i++) {
+            gfx_put(x + 14 - i, y + 4 + i, color);
+            gfx_put(x + 15 - i, y + 4 + i, color);
+        }
+        gfx_hline(x + 12, y + 3, 4, color);
+        gfx_vline(x + 1, y + 12, 4, color);
+        break;
+    default:
+        cursor_arrow(x, y, color);
+        break;
+    }
 }
 
 static void cursor_draw(void) {
@@ -2789,7 +2699,11 @@ static void cursor_draw(void) {
     gfx_save_rect(cursor_bg, x, y, CUR_W, CUR_H);
     for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
-            if (dx || dy) cursor_shape(x + dx, y + dy, 0x05070a);
+            if (dx || dy) {
+                int k = cursor_kind;
+                cursor_kind = k;
+                cursor_shape(x + dx, y + dy, 0x05070a);
+            }
     cursor_shape(x, y, 0xf4f8ff);
     cursor_x = x;
     cursor_y = y;
@@ -2814,6 +2728,16 @@ static void paint_rect(int x, int y, int w, int h) {
     if (launcher_open) draw_launcher();
     if (osk_open) draw_osk();
     draw_toast();
+    if (snap_preview) {
+        int px = 8, py = 8, pw, ph = sh - PANEL_H - 16;
+        if (snap_preview == 1) pw = sw / 2 - 12;
+        else if (snap_preview == 2) { px = sw / 2 + 4; pw = sw / 2 - 12; }
+        else pw = sw - 16;
+        gfx_frame(px, py, pw, ph, C_ACCENT);
+        gfx_frame(px + 1, py + 1, pw - 2, ph - 2, 0x2c5a7a);
+        for (int yy = py + 6; yy < py + ph - 6; yy += 8)
+            gfx_hline(px + 6, yy, pw - 12, 0x24425e);
+    }
     gfx_clear_clip();
 }
 
@@ -2904,6 +2828,23 @@ static void pointer_press(int x, int y) {
         zorder[zcount++] = idx;
         dirty_full();
     }
+    int edge = win_edge_at(w, x, y);
+    if (edge) {
+        if (w->maximized) {
+            w->x = w->rx; w->y = w->ry; w->w = w->rw; w->h = w->rh;
+            w->maximized = false;
+            edge = win_edge_at(w, x, y);
+            if (!edge) edge = EDGE_RIGHT | EDGE_BOTTOM;
+            dirty_full();
+        }
+        resize_win = idx;
+        resize_edges = edge;
+        resize_base = (rect_t){ w->x, w->y, w->w, w->h };
+        resize_start_x = x;
+        resize_start_y = y;
+        dirty_win(w);
+        return;
+    }
     if (y < w->y + TITLE_H) {
         if (x >= w->x + w->w - 86 && x < w->x + w->w - 6) {
             if (x >= w->x + w->w - 26) { close_window(idx); return; }
@@ -2932,15 +2873,34 @@ static void pointer_press(int x, int y) {
     case W_EDITOR: editor_click(w, x, y); break;
     case W_SECTIONS: sections_click(w, x, y); break;
     case W_NET: net_click(w, x, y); break;
-    case W_BROWSER: browser_click(w, x, y); break;
+    case W_BROWSER: ui_browser_click(w, x, y); break;
     default: break;
     }
 }
 
 static void pointer_release(void) {
+    if (resize_win >= 0) {
+        resize_win = -1;
+        dirty_full();
+        desktop_present();
+    }
     if (drag_win >= 0) {
+        window_t *w = &wins[drag_win];
+        if (snap_preview) {
+            w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
+            if (snap_preview == 1) {
+                w->x = 8; w->y = 8; w->w = sw / 2 - 12; w->h = sh - PANEL_H - 16;
+            } else if (snap_preview == 2) {
+                w->x = sw / 2 + 4; w->y = 8; w->w = sw / 2 - 12; w->h = sh - PANEL_H - 16;
+            } else {
+                w->x = 8; w->y = 8; w->w = sw - 16; w->h = sh - PANEL_H - 16;
+            }
+            w->maximized = snap_preview == 3;
+            snap_preview = 0;
+        }
         drag_win = -1;
         dirty_full();
+        desktop_present();
     }
 }
 
@@ -2949,6 +2909,12 @@ static void handle_pointer(const in_pointer *ev) {
     want_x = ev->x;
     want_y = ev->y;
 
+    if (resize_win >= 0 && (ev->buttons & POINTER_LEFT)) {
+        resize_apply(ev->x, ev->y);
+        dirty_add(old_x - 2, old_y - 2, CUR_W + 4, CUR_H + 4);
+        dirty_add(ev->x - 2, ev->y - 2, CUR_W + 4, CUR_H + 4);
+        return;
+    }
     if (drag_win >= 0 && (ev->buttons & POINTER_LEFT)) {
         window_t *w = &wins[drag_win];
         int nx = ev->x - drag_dx, ny = ev->y - drag_dy;
@@ -2961,6 +2927,14 @@ static void handle_pointer(const in_pointer *ev) {
             w->x = nx;
             w->y = ny;
             dirty_win(w);
+        }
+        int want_snap = 0;
+        if (ev->y <= 5) want_snap = 3;
+        else if (ev->x <= 5) want_snap = 1;
+        else if (ev->x >= sw - 5) want_snap = 2;
+        if (want_snap != snap_preview) {
+            snap_preview = want_snap;
+            dirty_full();
         }
     }
     if (ev->wheel) {
@@ -2989,6 +2963,15 @@ static void handle_pointer(const in_pointer *ev) {
     if (ev->changed & POINTER_LEFT) {
         if (ev->buttons & POINTER_LEFT) pointer_press(ev->x, ev->y);
         else pointer_release();
+    } else if (!(ev->buttons & POINTER_LEFT) && drag_win < 0 && resize_win < 0) {
+        window_t *hover = win_at(ev->x, ev->y);
+        int e = hover ? win_edge_at(hover, ev->x, ev->y) : 0;
+        if ((e & (EDGE_LEFT | EDGE_RIGHT)) && (e & (EDGE_TOP | EDGE_BOTTOM)))
+            cursor_kind = (((e & EDGE_LEFT) && (e & EDGE_TOP)) ||
+                           ((e & EDGE_RIGHT) && (e & EDGE_BOTTOM))) ? 3 : 4;
+        else if (e & (EDGE_LEFT | EDGE_RIGHT)) cursor_kind = 1;
+        else if (e & (EDGE_TOP | EDGE_BOTTOM)) cursor_kind = 2;
+        else cursor_kind = 0;
     }
     dirty_add(old_x - 2, old_y - 2, CUR_W + 4, CUR_H + 4);
     dirty_add(ev->x - 2, ev->y - 2, CUR_W + 4, CUR_H + 4);
@@ -3021,7 +3004,7 @@ static void handle_key(const in_event *ev) {
     if (focus == W_EDITOR) { if (!wins[W_EDITOR].minimized) editor_key(ev); return; }
     if (focus == W_FILES) { if (!wins[W_FILES].minimized) files_key(ev); return; }
     if (focus == W_NET) { if (!wins[W_NET].minimized) net_key(ev); return; }
-    if (focus == W_BROWSER) { if (!wins[W_BROWSER].minimized) browser_key(ev); return; }
+    if (focus == W_BROWSER) { if (!wins[W_BROWSER].minimized) ui_browser_key(ev); return; }
 }
 
 /* ---------------------------------------------------------------- clock */
@@ -3075,25 +3058,32 @@ static void layout(void) {
     int work_h = sh - PANEL_H - top - margin;
     int term_w = sw * 57 / 100;
     if (term_w < 380) term_w = sw - 32;
-    wins[W_TERM] = (window_t){ "term", "Terminal", margin, top, term_w, work_h, 0, 0, 0, 0, true, false, 0, false };
+    wins[W_TERM] = (window_t){ "term", "Terminal", margin, top, term_w, work_h, 0, 0, 0, 0, true, false, 0, false , 0, 0};
     int sx = margin + term_w + 12;
     int swd = sw - sx - margin;
     int fh = work_h * 56 / 100;
-    wins[W_FILES] = (window_t){ "files", "Files", sx, top, swd, fh, 0, 0, 0, 0, true, false, 0, false };
+    wins[W_FILES] = (window_t){ "files", "Files", sx, top, swd, fh, 0, 0, 0, 0, true, false, 0, false , 0, 0};
     wins[W_SYS] = (window_t){ "system", "System", sx, top + fh + 12, swd,
-                              work_h - fh - 12, 0, 0, 0, 0, true, false, 0, false };
+                              work_h - fh - 12, 0, 0, 0, 0, true, false, 0, false , 0, 0};
     int ew = imin(760, sw - 120), eh = imin(540, work_h - 40);
     wins[W_EDITOR] = (window_t){ "editor", "Editor", (sw - ew) / 2, (sh - PANEL_H - eh) / 2,
-                                 ew, eh, 0, 0, 0, 0, false, false, 0, false };
+                                 ew, eh, 0, 0, 0, 0, false, false, 0, false , 0, 0};
     int cw = imin(520, sw - 80), chh = imin(480, work_h - 30);
     wins[W_SECTIONS] = (window_t){ "sections", "Sections", (sw - cw) / 2,
-                                   (sh - PANEL_H - chh) / 2, cw, chh, 0, 0, 0, 0, false, false, 0, false };
+                                   (sh - PANEL_H - chh) / 2, cw, chh, 0, 0, 0, 0, false, false, 0, false , 0, 0};
     int nw = imin(620, sw - 80), nh = imin(560, work_h - 20);
     wins[W_NET] = (window_t){ "network", "Network", (sw - nw) / 2, (sh - PANEL_H - nh) / 2,
-                              nw, nh, 0, 0, 0, 0, false, false, 0, false };
+                              nw, nh, 0, 0, 0, 0, false, false, 0, false , 0, 0};
     int bw = imin(820, sw - 100), bh = imin(600, work_h - 20);
     wins[W_BROWSER] = (window_t){ "browser", "Browser", (sw - bw) / 2, (sh - PANEL_H - bh) / 2,
-                                  bw, bh, 0, 0, 0, 0, false, false, 0, false };
+                                  bw, bh, 0, 0, 0, 0, false, false, 0, false , 0, 0};
+    wins[W_TERM].min_w = 380; wins[W_TERM].min_h = 220;
+    wins[W_FILES].min_w = 380; wins[W_FILES].min_h = 240;
+    wins[W_EDITOR].min_w = 420; wins[W_EDITOR].min_h = 280;
+    wins[W_SYS].min_w = 380; wins[W_SYS].min_h = 220;
+    wins[W_SECTIONS].min_w = 400; wins[W_SECTIONS].min_h = 260;
+    wins[W_NET].min_w = 460; wins[W_NET].min_h = 320;
+    wins[W_BROWSER].min_w = 480; wins[W_BROWSER].min_h = 300;
     zcount = 0;
     for (int i = 0; i < W_COUNT; i++) if (wins[i].open) zorder[zcount++] = i;
     focus = W_TERM;

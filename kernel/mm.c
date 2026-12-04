@@ -3,7 +3,7 @@
 
 /* ------------------------------------------------------------------ heap */
 
-#define HEAP_SIZE   (4 * 1024 * 1024)
+#define HEAP_SIZE   (24 * 1024 * 1024)
 #define HEAP_MAGIC  0x434F4E434F5244ULL
 #define PAGE_COUNT  2048 /* 8 MiB of user/page-table frames */
 

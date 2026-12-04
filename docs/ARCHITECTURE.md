@@ -270,7 +270,7 @@ and line editing with completion. 55 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 61 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 80 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
@@ -288,9 +288,14 @@ FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
 offsets/`O_APPEND`/`getrandom` through `run /bin/fsio`, IPv6 loopback/
 link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
 frames, USB HID translation/enumeration (report delivery when scripted
-input is present), and a final heap consistency check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs
-spiral-vm with its test-exit port and `--usb-keys`, and checks for
-`SELFTEST: PASS 70/70`.
+input is present), SHA-2/HMAC/HKDF/AES-GCM/ChaCha20-Poly1305/X25519/ECDSA/RSA
+known-answer vectors, X.509 chain and hostname validation (positive and
+negative cases), TLS 1.3/1.2 record and key-schedule tests, the HTML tree
+builder, the CSS parser/cascade, page layout (block/inline/flex/grid/table,
+images, forms, reflow), URL parsing/resolution, image decoders, browser tabs,
+find, zoom and coding, window-resize geometry, and a final heap consistency
+check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs spiral-vm with
+its test-exit port and `--usb-keys`, and checks for `SELFTEST: PASS 80/80`.
 
 ## 10. Display, input and restartable sections
 
@@ -392,3 +397,34 @@ Everything that waits occupies the same cooperative context: the shell's
 `input_get`, `desktop_tick` and the blocking socket calls all call `net_poll`,
 so DHCP completes at the prompt and the HTTP server answers while no command is
 running. There is no separate network thread.
+
+## 12. Browser engine, images and TLS
+
+The Browser is split so each layer can be tested without a network or a
+framebuffer:
+
+* `dom.c` tokenizes HTML and builds a tree with implied end tags, entity
+  decoding, raw-text elements (`script`, `style`) and bounded node/attribute/
+  arena limits; `css.c` parses stylesheets (including the user-agent sheet),
+  matches type/class/id/attribute selectors with descendant and child
+  combinators, computes specificity, handles `!important`, inheritance,
+  em/percent lengths and `@media` width queries, and produces a `css_style`.
+* `layout.c` turns the styled tree into a box tree: block and inline flow with
+  word wrapping, inline-block, flex rows/columns, a basic grid, tables, forms,
+  images, borders/margins/padding, `position` offsets, list markers, painting,
+  hit-testing, find and reflow at a new viewport width or zoom.
+* `url.c` parses and resolves absolute/relative references; `image.c` decodes
+  PNG/GIF/BMP/baseline JPEG and inflates zlib/gzip; `browser.c` owns tabs,
+  history, bookmarks, cookies, redirects, the HTTP/HTTPS fetch, subresources,
+  find, zoom, downloads and state persistence.
+* `tls.c` implements the TLS 1.3 client (X25519/P-256 ECDHE, AES-GCM and
+  ChaCha20-Poly1305, the RFC 8448 key schedule) and a TLS 1.2 ECDHE fallback;
+  `x509.c` validates RSA/P-256/P-384 chains and hostnames against
+  `roots.c`, 120 roots generated from the system CA bundle by
+  `tools/mkroots.py`. `crypto.c` supplies the primitives. Verification is
+  fail-closed; revocation (OCSP/CRL) is not implemented.
+
+Limits are fixed at compile time (document arena, three tabs, 64 history
+entries, 32 bookmarks, bounded image dimensions and decoded size). JavaScript,
+HTTP/2, POST, proxies and web fonts are not implemented and pages that depend
+on them degrade accordingly.

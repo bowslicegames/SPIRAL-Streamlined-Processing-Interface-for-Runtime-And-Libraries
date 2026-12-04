@@ -10,7 +10,7 @@ sections behind the Sections window.
 ```
 +------------------------------------------------------------------+
 | [T] Terminal                                     _  []  x        |
-|  Spiral OS 1.0.6 desktop                                         |
+|  Spiral OS 1.1.0 desktop                                         |
 |  conch:/ _                                    +----------------+  |
 |                                               | Files          |  |
 |                                               | Up Home New    |  |
@@ -142,21 +142,39 @@ builtins for scripts and headless use.
 
 ## Browser
 
-Browser is a text browser for `http://` pages. The toolbar has back, forward,
-`Home` and the address field (`Go` or `Enter` loads); the status line reports
-`HTTP <status> - <bytes> - <content type>` or the failure. The page area
-renders headings, paragraphs and lists as wrapped text; links are blue and
-underlined, and clicking one follows it (relative links resolve against the
-current page). The wheel and the arrow/Home/End keys scroll; back and forward
-walk the ten-page history. `Home` shows the built-in start page with test
-links and this machine's own address.
+The Browser is a graphical page engine. The tab strip holds three tabs, the
+toolbar has back, forward, reload, stop, `Home` and a star, the address field
+loads on `Go` or `Enter`, and a find bar highlights matches. The status line
+reports `HTTP <status> - <bytes> - <content type>`, the TLS version/cipher for
+`https://`, or the failure. Pages are laid out at the viewport width and
+painted with the built-in 8x8 font; the wheel, arrow keys, `Page Up`/`Page
+Down`, `Home`/`End` and the scrollbar scroll. `Ctrl+F` finds, `Ctrl+L` focuses
+the address bar, `Ctrl+T` opens a tab, `Ctrl+W` closes it and `Ctrl+D`
+bookmarks. The star and the bookmarks strip open saved pages; downloads are
+written under `/home/user/Downloads` and listed from the toolbar.
+`about:start` is the built-in start page.
 
-Links resolve against the current page (absolute paths and sibling files;
-`../` is not normalised), fragments are dropped, and only `http://` is accepted.
-Redirects are not followed. There is no CSS, image, JavaScript or HTTPS
-support: tags are stripped, entities decoded, scripts and styles ignored. A
-page larger than 12 KiB is truncated. The fetch blocks the UI for the duration of the request, like every
-other network call in this polled kernel.
+HTML is parsed into a real DOM (`kernel/dom.c`). CSS (`kernel/css.c`) supports
+type, class, id and attribute selectors, descendant and child combinators,
+specificity/importance ordering, inheritance, the common length units, and
+wide/narrow media queries; the user-agent stylesheet is parsed by the same
+engine. Layout (`kernel/layout.c`) implements block and inline flow with word
+wrapping, inline-block, flex rows/columns, a basic grid, tables, form controls,
+images, margins/padding/borders, `position` offsets, list markers, painting,
+hit-testing and find. PNG, GIF, BMP and baseline JPEG images decode through
+`kernel/image.c`; gzip/deflate content codings are inflated by the same module.
+`https://` uses the kernel TLS 1.3 client (TLS 1.2 fallback), verifies the
+chain and hostname against 120 bundled roots, and fails closed. Up to five
+redirects are followed; same-origin stylesheets and images are fetched.
+
+Deliberately not implemented, and reported rather than faked: JavaScript
+(scripts are ignored), HTTP/2, POST forms, proxies, web fonts, video/audio,
+OCSP/CRL revocation, and DOM APIs. A page is limited to a fixed document arena,
+so very large pages are truncated; the UI blocks while a page is fetched
+because the network stack is polled. HTTPS itself could not be exercised from
+this kernel in the test VM (no network adapter); the TLS/X.509 code has host
+harness coverage against live sites and in-kernel known-answer tests, but no
+end-to-end in-OS HTTPS check is claimed.
 
 ## System and Sections
 
@@ -404,7 +422,7 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 70/70`, including the framebuffer
+2. `make test` reports `SELFTEST: PASS 80/80`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
    count, launcher tile click and on-screen keyboard checks.
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and
@@ -434,13 +452,15 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 Network and Browser were checked under QEMU user networking: DHCP at boot,
 ping, outbound HTTP (a host server and example.com), the Linux socket test,
 the inbound HTTP server through `hostfwd`, and mouse clicks on the Network and
-Browser controls. Not verified, and not claimed: real VNC pointer/keyboard
+Browser controls. The graphical browser, TLS client and window resizing were
+verified by in-kernel self-tests and host harnesses, not against a live network
+from inside the kernel. Not verified, and not claimed: real VNC pointer/keyboard
 input (the tests used monitor `sendkey`, mouse moves and synthetic taps), real
 touchscreen hardware, real ATA hardware, power-loss behaviour, physical USB
 controllers (the xHCI model is tested), a
 GPU, multi-touch, gestures beyond tap/drag/long-press, sound, restarting
-`core`, real Ethernet hardware, IPv6 routing to an external peer, HTTPS and
-simultaneous inbound connections (the server accepts one at a time). The release workflow builds
+`core`, real Ethernet hardware, IPv6 routing to an external peer, end-to-end
+HTTPS from the guest, and simultaneous inbound connections (the server accepts one at a time). The release workflow builds
 the ISO and boot-tests it under QEMU from CD-ROM on both BIOS and UEFI/OVMF; the local desktop
 tests use QEMU's `-kernel` path.
 

@@ -101,7 +101,12 @@ already in the baseline.
 21. **Framebuffer desktop — done.** A compositor with windows, terminal,
     editor, browser, files, settings and taskbar (`kernel/desktop.c`,
     `kernel/gfx.c`); measured repaint and dirty-rectangle costs are in
-    `docs/DESKTOP.md`.
+    `docs/DESKTOP.md`. Windows resize from all eight edges/corners, snap to
+    half/whole screen, and clamp to the work area with per-window minimums.
+    The Browser is a graphical HTML/CSS/layout engine with PNG/GIF/BMP/JPEG
+    images, TLS 1.3/1.2 HTTPS and X.509 verification (`kernel/dom.c`,
+    `css.c`, `layout.c`, `browser.c`, `tls.c`, `x509.c`, `image.c`); it has no
+    JavaScript engine, which remains an open gap.
 22. **Text-console fallback — done.** Without a framebuffer the shell runs on
     the serial/text console and the boot line says so.
 

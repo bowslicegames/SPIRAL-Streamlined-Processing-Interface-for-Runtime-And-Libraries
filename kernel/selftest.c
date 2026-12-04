@@ -16,6 +16,14 @@
 #include "xhci.h"
 #include "acpi.h"
 #include "spinlock.h"
+#include "dom.h"
+#include "css.h"
+#include "layout.h"
+#include "browser.h"
+#include "url.h"
+#include "crypto.h"
+#include "tls.h"
+#include "image.h"
 
 static int pass_count, fail_count;
 
@@ -174,6 +182,31 @@ int selftest_run(bool verbose) {
     test_acpi_cpus();
     test_kernel_protection();
     test_randomness();
+    {
+        char d[192];
+        int f;
+
+        f = crypto_selftest(d, sizeof d);
+        check(f == 0, "crypto: known-answer vectors", d);
+        f = x509_selftest(d, sizeof d);
+        check(f == 0, "X.509: chain + hostname verification", d);
+        f = tls_selftest(d, sizeof d);
+        check(f == 0, "TLS: records and key schedule", d);
+        f = dom_selftest(d, sizeof d);
+        check(f == 0, "HTML parser and DOM", d);
+        f = css_selftest(d, sizeof d);
+        check(f == 0, "CSS cascade and selectors", d);
+        f = layout_selftest(d, sizeof d);
+        check(f == 0, "page layout: block/inline/flex/grid/table", d);
+        f = url_selftest(d, sizeof d);
+        check(f == 0, "URL parsing and resolution", d);
+        f = image_selftest(d, sizeof d);
+        check(f == 0, "image decoders", d);
+        f = browser_selftest(d, sizeof d);
+        check(f == 0, "browser: tabs, find, zoom, coding", d);
+        check(desktop_resize_selftest(), "window resize geometry",
+              "8 edges/corners, minimum size, screen clamp");
+    }
     {
         /* The baseline is the contract the image promises a machine; the
          * self-test verifies both the target table and this machine. */
