@@ -19,6 +19,7 @@ typedef struct {
     char status[160];
     int  scroll, zoom;
     bool secure;
+    char cipher[48];
     char hist[12][256];
     int  nhist, hist_at;
     bool failed, loading;
@@ -63,6 +64,7 @@ struct browser {
     int    ndownloads;
     char   find[64];
     int    find_pos, find_total;
+    int    find_node, find_y;
     bool   find_open;
     void (*pump)(void *);
     void  *pump_ctx;
@@ -164,6 +166,8 @@ static void load_state(browser_t *b) {
 
 /* ---------------------------------------------------------------- cookies */
 
+static bool domain_match(const char *cookie_domain, const char *host);
+
 static void cookie_store(browser_t *b, const char *set_cookie, const char *host, bool secure) {
     while (*set_cookie == ' ') set_cookie++;
     const char *eq = strchr(set_cookie, '=');
@@ -196,10 +200,15 @@ static void cookie_store(browser_t *b, const char *set_cookie, const char *host,
         if (!strncasecmp(attr, "domain=", 7)) {
             const char *d = attr + 7;
             size_t n = 0;
-            while (d[n] && d[n] != ';' && d[n] != ' ' && n + 1 < sizeof c->domain) n++;
+            char dom[96];
+            while (d[n] && d[n] != ';' && d[n] != ' ' && n + 1 < sizeof dom) n++;
             while (n && d[0] == '.') { d++; n--; }
-            memcpy(c->domain, d, n);
-            c->domain[n] = 0;
+            memcpy(dom, d, n);
+            dom[n] = 0;
+            /* A page may only set a cookie for its own host or a parent
+             * domain of it.  Anything else is ignored, not silently stored. */
+            if (dom[0] && domain_match(dom, host))
+                ksnprintf(c->domain, sizeof c->domain, "%s", dom);
         } else if (!strncasecmp(attr, "path=", 5)) {
             const char *d = attr + 5;
             size_t n = 0;
@@ -221,6 +230,16 @@ static bool domain_match(const char *cookie_domain, const char *host) {
     return false;
 }
 
+/* RFC 6265 path-match: /foo matches /foo and /foo/bar, never /foobar. */
+static bool cookie_path_match(const char *cookie_path, const char *request_path) {
+    size_t cl = strlen(cookie_path);
+    if (!cl) return true;
+    if (strncmp(request_path, cookie_path, cl) != 0) return false;
+    if (!request_path[cl]) return true;
+    if (cookie_path[cl - 1] == '/') return true;
+    return request_path[cl] == '/';
+}
+
 static void cookie_header(browser_t *b, const url_t *u, char *out, size_t cap) {
     out[0] = 0;
     size_t used = 0;
@@ -228,7 +247,7 @@ static void cookie_header(browser_t *b, const url_t *u, char *out, size_t cap) {
         bcookie_t *c = &b->cookies[i];
         if (c->secure && !u->https) continue;
         if (!domain_match(c->domain, u->host)) continue;
-        if (c->path[0] && strncmp(u->path, c->path, strlen(c->path)) != 0) continue;
+        if (!cookie_path_match(c->path, u->path)) continue;
         int n = ksnprintf(out + used, cap - used, "%s%s=%s", used ? "; " : "",
                           c->name, c->value);
         if (n <= 0 || (size_t)n >= cap - used) break;
@@ -646,8 +665,8 @@ static const char *start_page(void) {
         "127.0.0.1:8080</a><br><span class=\"small\">Start it in Network</span></p></div>"
         "<div class=\"card\"><h2>Search</h2><p>Type words in the address bar to search the "
         "web.</p></div></div>"
-        "<p class=\"small\">Ctrl+F finds text, Ctrl+D bookmarks, +/- zooms, F5 reloads, "
-        "Alt+Left goes back (buttons work too).</p></div></body></html>");
+        "<p class=\"small\">Ctrl+F finds text, Ctrl+D bookmarks, Ctrl+T/W tabs, "
+        "Ctrl+R or F5 reloads, +/- zooms.</p></div></body></html>");
     return html;
 }
 
@@ -656,6 +675,9 @@ void browser_load_local(browser_t *b, const char *html, const char *label) {
     layout_page *p = tab_page(b, b->active);
     if (!p) return;
     ksnprintf(t->url, sizeof t->url, "%s", label ? label : "");
+    t->cipher[0] = 0;
+    b->find_node = -1;
+    b->find_y = -1;
     page_load(p, html, strlen(html), "https://spiral.local/");
     layout_current(b);
     title_from_page(b);
@@ -684,6 +706,9 @@ static void navigate(browser_t *b, const char *url_text, bool push) {
     }
     ksnprintf(t->url, sizeof t->url, "%s", r.final_url);
     t->secure = r.secure;
+    ksnprintf(t->cipher, sizeof t->cipher, "%s", r.cipher);
+    b->find_node = -1;
+    b->find_y = -1;
     b->body_len = r.len;
     ksnprintf(b->body_url, sizeof b->body_url, "%s", r.final_url);
     ksnprintf(b->body_ct, sizeof b->body_ct, "%s", r.content_type);
@@ -741,10 +766,9 @@ static void navigate(browser_t *b, const char *url_text, bool push) {
         ksnprintf(t->status, sizeof t->status, "HTTP %d - %lu bytes%s", r.status,
                   (unsigned long)r.len, r.truncated ? " (truncated)" : "");
     } else {
-        ksnprintf(t->status, sizeof t->status, "HTTP 200 - %lu bytes - %s%s%s",
+        ksnprintf(t->status, sizeof t->status, "HTTP 200 - %lu bytes - %s",
                   (unsigned long)r.len,
-                  r.content_type[0] ? r.content_type : "unknown type",
-                  r.secure ? " - " : "", r.secure ? r.cipher : "");
+                  r.content_type[0] ? r.content_type : "unknown type");
     }
     if (p->errors)
         ksnprintf(t->status + strlen(t->status), sizeof t->status - strlen(t->status),
@@ -790,14 +814,6 @@ void browser_reload(browser_t *b) {
     btab_t *t = cur_tab(b);
     if (!t->url[0]) { browser_home(b); return; }
     navigate(b, t->url, false);
-}
-
-void browser_stop(browser_t *b) {
-    btab_t *t = cur_tab(b);
-    if (t->status[0]) {
-        ksnprintf(t->status, sizeof t->status, "Stopped");
-        browser_update_view(b);
-    }
 }
 
 void browser_home(browser_t *b) {
@@ -867,7 +883,7 @@ static void browser_update_view(browser_t *b) {
     ksnprintf(v->title, sizeof v->title, "%s", t->title[0] ? t->title : "New tab");
     ksnprintf(v->status, sizeof v->status, "%s", t->status);
     ksnprintf(v->cipher, sizeof v->cipher, "%s", t->secure ?
-              (t->status[0] ? "" : "TLS") : "");
+              (t->cipher[0] ? t->cipher : "TLS") : "");
     v->loading = t->loading;
     v->failed = t->failed;
     v->secure = t->secure;
@@ -1029,13 +1045,31 @@ void browser_paint(browser_t *b, int x, int y, int w, int h) {
         return;
     }
     page_paint(t->page, x, y, w, h, t->scroll, t->zoom);
+    if (b->find[0] && b->find_y >= 0) {
+        int zoom = t->zoom ? t->zoom : 100;
+        int py = y + (b->find_y - t->scroll) * zoom / 100;
+        int ph = 16 * zoom / 100 + 2;
+        if (py + ph > y && py < y + h) {
+            int top = py < y ? y : py;
+            int bottom = py + ph > y + h ? y + h : py + ph;
+            gfx_fill(x + 1, top, w - 2, 2, 0xf2c14e);
+            gfx_fill(x + 1, bottom - 2, w - 2, 2, 0xf2c14e);
+            gfx_fill(x + 1, top, 2, bottom - top, 0xf2c14e);
+            gfx_fill(x + w - 3, top, 2, bottom - top, 0xf2c14e);
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- find */
 
 void browser_find_open(browser_t *b, bool open) {
     b->find_open = open;
-    if (!open) { b->find_pos = b->find_total = 0; b->find[0] = 0; }
+    if (!open) {
+        b->find_pos = b->find_total = 0;
+        b->find[0] = 0;
+        b->find_node = -1;
+        b->find_y = -1;
+    }
     browser_update_view(b);
 }
 
@@ -1043,6 +1077,8 @@ void browser_find_set(browser_t *b, const char *needle) {
     ksnprintf(b->find, sizeof b->find, "%s", needle ? needle : "");
     b->find_pos = 0;
     b->find_total = 0;
+    b->find_node = -1;
+    b->find_y = -1;
     browser_find_next(b);
 }
 
@@ -1050,10 +1086,15 @@ void browser_find_next(browser_t *b) {
     btab_t *t = cur_tab(b);
     if (!b->find[0] || !t->page) return;
     int y = 0, index = 0, total = 0;
-    dom_node *n = page_find(t->page, b->find, -1, &y, &index, &total);
+    dom_node *n = page_find(t->page, b->find, b->find_node, &y, &index, &total);
+    if (!n && b->find_node >= 0)                /* wrap to the first match */
+        n = page_find(t->page, b->find, -1, &y, &index, &total);
     if (!n) {
         ksnprintf(t->status, sizeof t->status, "No match for \"%s\"", b->find);
         b->find_total = 0;
+        b->find_pos = 0;
+        b->find_node = -1;
+        b->find_y = -1;
         browser_update_view(b);
         return;
     }
@@ -1062,8 +1103,11 @@ void browser_find_next(browser_t *b) {
     if (target < 0) target = 0;
     t->scroll = target;
     b->find_total = total;
-    b->find_pos = 1;
-    ksnprintf(t->status, sizeof t->status, "\"%s\": match %d of %d", b->find, 1, total);
+    b->find_pos = index + 1;
+    b->find_node = (int)(n - t->page->doc.nodes);
+    b->find_y = y;
+    ksnprintf(t->status, sizeof t->status, "\"%s\": match %d of %d",
+              b->find, b->find_pos, total);
     browser_update_view(b);
 }
 
@@ -1281,8 +1325,41 @@ int browser_selftest(char *detail, size_t cap) {
     browser_close_tab(b);
     br_check(b->ntab == 1, "close tab", detail, cap);
 
+    /* Find must cycle through all matches, not stay on the first. */
+    browser_load_local(b, "<!doctype html><html><head><title>Find</title></head><body>"
+        "<p>match one</p><p>match two</p><p>match three</p></body></html>",
+        "about:find");
+    browser_find_set(b, "match");
+    br_check(b->find_total == 3 && b->find_pos == 1, "find first", detail, cap);
+    browser_find_next(b);
+    br_check(b->find_pos == 2, "find advances", detail, cap);
+    browser_find_next(b);
+    br_check(b->find_pos == 3, "find third", detail, cap);
+    browser_find_next(b);
+    br_check(b->find_pos == 1, "find wraps", detail, cap);
+
+    /* Cookies: a site may not set a cookie for an unrelated domain, and a
+     * path cookie must respect path boundaries. */
+    b->ncookies = 0;
+    cookie_store(b, "a=1; Domain=evil.example", "good.example", false);
+    br_check(b->ncookies == 1 && strcmp(b->cookies[0].domain, "evil.example") != 0,
+             "cookie domain rejected", detail, cap);
+    cookie_store(b, "b=2; Domain=example.com", "www.example.com", false);
+    br_check(b->ncookies == 2 && !strcmp(b->cookies[1].domain, "example.com"),
+             "cookie parent domain", detail, cap);
+    b->ncookies = 0;
+    cookie_store(b, "c=3; Path=/foo", "example.com", false);
+    url_t cu;
+    char header[128];
+    url_parse("https://example.com/foobar", &cu);
+    cookie_header(b, &cu, header, sizeof header);
+    br_check(!header[0], "cookie path boundary", detail, cap);
+    url_parse("https://example.com/foo/bar", &cu);
+    cookie_header(b, &cu, header, sizeof header);
+    br_check(strstr(header, "c=3") != NULL, "cookie path match", detail, cap);
+
     browser_destroy(b);
     if (cap && !detail[0])
-        strcpy(detail, "tabs, find, zoom reflow, bookmarks, chunked+gzip, links ok");
+        strcpy(detail, "tabs, find cycle, zoom reflow, cookies, chunked+gzip, links ok");
     return br_fails;
 }

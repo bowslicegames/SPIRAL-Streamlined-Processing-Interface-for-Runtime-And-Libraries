@@ -92,14 +92,14 @@ therefore boots, and says `/home is volatile` instead of refusing to start.
 
 ```sh
 make vmm && make run      # boot on spiral-vm, type `baseline`/`platform`
-make test                 # 70/70 on spiral-vm, includes the baseline checks
+make test                 # 80/80 on spiral-vm, includes the baseline checks
 make test-storage         # two boots on a fresh AHCI disk (QEMU), persistence
 make test-net             # full network suite on e1000 (QEMU)
 make test-net-rtl         # the same suite on RTL8139 (QEMU)
 ```
 
 The base test machine is spiral-vm, this repository's own KVM loader, with
-256 MiB, one vCPU and no NIC: it boots in 110-155 ms, passes 70/70 and
+256 MiB, one vCPU and no NIC: it boots in 150-200 ms, passes 80/80 and
 supports IDE, the 8042 keyboard/mouse, an xHCI controller with USB HID
 keyboard/mouse, Bochs VBE and the ivshmem radio. QEMU
 8.2.2 remains the second machine for the e1000/RTL8139 network tests, the

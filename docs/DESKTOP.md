@@ -148,10 +148,14 @@ loads on `Go` or `Enter`, and a find bar highlights matches. The status line
 reports `HTTP <status> - <bytes> - <content type>`, the TLS version/cipher for
 `https://`, or the failure. Pages are laid out at the viewport width and
 painted with the built-in 8x8 font; the wheel, arrow keys, `Page Up`/`Page
-Down`, `Home`/`End` and the scrollbar scroll. `Ctrl+F` finds, `Ctrl+L` focuses
-the address bar, `Ctrl+T` opens a tab, `Ctrl+W` closes it and `Ctrl+D`
-bookmarks. The star and the bookmarks strip open saved pages; downloads are
-written under `/home/user/Downloads` and listed from the toolbar.
+Down`, `Home`/`End` and the scrollbar scroll. `Ctrl+F` finds and `Enter`/`Next`
+cycles through every match (the current line is outlined), `Ctrl+L` focuses
+the address bar, `Ctrl+T` opens a tab, `Ctrl+W` closes it, `Ctrl+R` or `F5`
+(when the Browser has focus) reloads and `Ctrl+D` bookmarks. The star and the
+bookmarks strip open saved pages; downloads are written under
+`/home/user/Downloads` and the `DL` toolbar button lists them. There is no
+cancel button: the polled network stack completes a fetch before the UI runs
+again, so a stop button would be cosmetic.
 `about:start` is the built-in start page.
 
 HTML is parsed into a real DOM (`kernel/dom.c`). CSS (`kernel/css.c`) supports

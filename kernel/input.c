@@ -558,9 +558,12 @@ static void keyboard_byte(uint8_t sc) {
         case 0x2E: input_push_event(IN_CTRL_C, 0); return;
         case 0x20: input_push_event(IN_CTRL_D, 0); return;
         case 0x12: input_push_event(IN_CTRL_E, 0); return;
+        case 0x21: input_push_event(IN_CTRL_F, 0); return;
         case 0x25: input_push_event(IN_CTRL_K, 0); return;
         case 0x26: input_push_event(IN_CTRL_L, 0); return;
+        case 0x13: input_push_event(IN_CTRL_R, 0); return;
         case 0x1F: input_push_event(IN_CTRL_S, 0); return;
+        case 0x14: input_push_event(IN_CTRL_T, 0); return;
         case 0x16: input_push_event(IN_CTRL_U, 0); return;
         case 0x11: input_push_event(IN_CTRL_W, 0); return;
         case 0x17:
@@ -656,9 +659,12 @@ void input_poll_serial(void) {
         case 0x04: input_push_event(IN_CTRL_D, 0); break;
         case 0x01: input_push_event(IN_CTRL_A, 0); break;
         case 0x05: input_push_event(IN_CTRL_E, 0); break;
+        case 0x06: input_push_event(IN_CTRL_F, 0); break;
         case 0x0B: input_push_event(IN_CTRL_K, 0); break;
         case 0x0C: input_push_event(IN_CTRL_L, 0); break;
+        case 0x12: input_push_event(IN_CTRL_R, 0); break;
         case 0x13: input_push_event(IN_CTRL_S, 0); break;
+        case 0x14: input_push_event(IN_CTRL_T, 0); break;
         case 0x15: input_push_event(IN_CTRL_U, 0); break;
         case 0x17: input_push_event(IN_CTRL_W, 0); break;
         default:

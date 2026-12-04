@@ -45,8 +45,10 @@ replicate:
   COM2 touch digitizer. There is no GPU, Wi-Fi radio, audio, TPM, USB storage
   or SMP bring-up, and USB hubs are not supported. QEMU is the test machine,
   not a requirement: the same paths are standard chipset interfaces.
-* **Ecosystems.** No full browser engine (the built-in Browser renders text
-  only), office suites, games, container runtimes or app stores. `app install` copies one self-contained runnable binary at a
+* **Ecosystems.** The built-in Browser is a graphical HTML/CSS/layout engine
+  with TLS, images and forms, but has no JavaScript engine, HTTP/2, POST or
+  web fonts, so script-driven sites do not work. There are no office suites,
+  games, container runtimes or app stores. `app install` copies one self-contained runnable binary at a
   time; there are no dependencies, updates or signatures. A host tar can be
   brought in through an optional host-published fw_cfg tar (2 MiB, used by the
   QEMU test harness and compiled only into `APPS_TAR` builds) and installed
@@ -226,7 +228,7 @@ Recorded because they shaped the design:
    metadata, replacing whole-tree snapshots.
 3. ELF dynamic linking, a PE DLL loader and package dependencies.
 4. ARM64 execution mode (iOS/Android native), or an AOT/JIT bridge.
-5. HTTPS/TLS, full IPv6 routing and a graphics stack.
+5. A JavaScript engine, full IPv6 routing and a graphics stack.
 6. A capability-based security model with verified boot.
 7. Drivers: virtio-net, physical Wi-Fi, audio, GPU and USB storage/hubs.
 

@@ -16,6 +16,7 @@
 #include "platform.h"
 #include "baseline.h"
 #include "xhci.h"
+#include "paging.h"
 
 static void banner(void) {
     static const char *const art[] = {

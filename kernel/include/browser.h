@@ -43,7 +43,6 @@ void browser_go(browser_t *b, const char *input);
 void browser_back(browser_t *b);
 void browser_forward(browser_t *b);
 void browser_reload(browser_t *b);
-void browser_stop(browser_t *b);
 void browser_home(browser_t *b);
 void browser_new_tab(browser_t *b);
 void browser_close_tab(browser_t *b);

@@ -1873,7 +1873,9 @@ static bool      br_find_active;
 static char      br_find_buf[64];
 static rect_t    br_tab_rect[BROWSER_TABS], br_newtab_btn;
 static rect_t    br_back_btn, br_fwd_btn, br_reload_btn, br_home_btn;
-static rect_t    br_url_rect, br_go_btn, br_star_btn, br_find_btn;
+static rect_t    br_url_rect, br_go_btn, br_star_btn, br_find_btn, br_dl_btn;
+static rect_t    br_dl_panel;
+static bool      br_dl_open;
 static rect_t    br_page_rect, br_scroll_rect;
 static rect_t    br_findbar, br_findfield_rect, br_findnext_btn, br_findclose_btn;
 static rect_t    br_mark_rect[3];
@@ -1951,13 +1953,15 @@ static void draw_browser(window_t *w) {
     br_home_btn = (rect_t){ cx + 89, y, 30, 22 };
     net_button(br_back_btn, "<", v->can_back ? 0x24425e : 0x151f2c);
     net_button(br_fwd_btn, ">", v->can_fwd ? 0x24425e : 0x151f2c);
-    net_button(br_reload_btn, v->loading ? "x" : "R", 0x1d3a52);
+    net_button(br_reload_btn, "R", 0x1d3a52);
     net_button(br_home_btn, "H", 0x1d3a52);
     br_star_btn = (rect_t){ cx + cw - 92, y, 24, 22 };
+    br_dl_btn = (rect_t){ cx + cw - 122, y, 26, 22 };
     br_find_btn = (rect_t){ cx + cw - 64, y, 26, 22 };
     br_go_btn = (rect_t){ cx + cw - 34, y, 28, 22 };
-    br_url_rect = (rect_t){ cx + 124, y, cw - 124 - 100, 22 };
+    br_url_rect = (rect_t){ cx + 124, y, cw - 124 - 130, 22 };
     net_button(br_star_btn, browser_bookmarked(br) ? "*" : ".", 0x1d3a52);
+    net_button(br_dl_btn, "DL", 0x1d3a52);
     net_button(br_find_btn, "F", 0x1d3a52);
     net_button(br_go_btn, "Go", 0x1d3a52);
     const char *bar = br_field_active ? br_field : v->url;
@@ -2037,6 +2041,23 @@ static void draw_browser(window_t *w) {
             gfx_text(br_findbar.x + 6, br_findbar.y + br_findbar.h + 3,
                      "Enter for the next match", C_MUTED, 1);
     }
+
+    /* downloads list, toggled from the DL button in the toolbar */
+    if (br_dl_open) {
+        int dn = browser_download_count(br);
+        int rows = dn < 6 ? dn : 6;
+        br_dl_panel = (rect_t){ br_page_rect.x + br_page_rect.w - 274,
+                                br_page_rect.y + 6, 260, 24 + (rows ? rows : 1) * 16 };
+        if (br_dl_panel.x < br_page_rect.x) br_dl_panel.x = br_page_rect.x + 4;
+        gfx_fill(br_dl_panel.x, br_dl_panel.y, br_dl_panel.w, br_dl_panel.h, 0x122033);
+        gfx_frame(br_dl_panel.x, br_dl_panel.y, br_dl_panel.w, br_dl_panel.h, C_ACCENT);
+        gfx_text(br_dl_panel.x + 6, br_dl_panel.y + 6, "Downloads", C_ACCENT, 1);
+        if (!dn)
+            gfx_text(br_dl_panel.x + 6, br_dl_panel.y + 24, "none yet", C_MUTED, 1);
+        for (int i = 0; i < rows; i++)
+            text_fit_x(br_dl_panel.x + 6, br_dl_panel.y + 24 + i * 16,
+                       browser_download_name(br, i), 0xffffff, br_dl_panel.w - 12);
+    }
 }
 
 static void ui_browser_click(window_t *w, int x, int y) {
@@ -2055,10 +2076,9 @@ static void ui_browser_click(window_t *w, int x, int y) {
     if (ui_hit(br_newtab_btn, x, y)) { browser_new_tab(br); return; }
     if (ui_hit(br_back_btn, x, y)) { browser_back(br); return; }
     if (ui_hit(br_fwd_btn, x, y)) { browser_forward(br); return; }
-    if (ui_hit(br_reload_btn, x, y)) {
-        if (v->loading) browser_stop(br); else browser_reload(br);
-        return;
-    }
+    if (ui_hit(br_reload_btn, x, y)) { browser_reload(br); return; }
+    if (ui_hit(br_dl_btn, x, y)) { br_dl_open = !br_dl_open; return; }
+    if (br_dl_open && ui_hit(br_dl_panel, x, y)) return;
     if (ui_hit(br_home_btn, x, y)) { browser_home(br); return; }
     if (ui_hit(br_star_btn, x, y)) { browser_toggle_bookmark(br); return; }
     if (ui_hit(br_find_btn, x, y)) { browser_find_open(br, true); br_find_active = true; return; }
@@ -2105,6 +2125,16 @@ static void ui_browser_key(const in_event *ev) {
     browser_ensure();
     const browser_view_t *v = brv();
     if (!v) return;
+    if (ev->type == IN_CTRL_F) {
+        browser_find_open(br, true);
+        br_find_active = true;
+        br_find_buf[0] = 0;
+        dirty_win(&wins[W_BROWSER]);
+        return;
+    }
+    if (ev->type == IN_CTRL_T) { browser_new_tab(br); dirty_win(&wins[W_BROWSER]); return; }
+    if (ev->type == IN_CTRL_W) { browser_close_tab(br); dirty_win(&wins[W_BROWSER]); return; }
+    if (ev->type == IN_CTRL_R) { browser_reload(br); dirty_win(&wins[W_BROWSER]); return; }
     if (br_find_active) {
         size_t n = strlen(br_find_buf);
         if (ev->type == IN_CHAR) {
@@ -2989,7 +3019,10 @@ static void handle_key(const in_event *ev) {
     case IN_F2: open_window(W_TERM); return;
     case IN_F3: open_window(W_SECTIONS); return;
     case IN_F4: open_window(W_SYS); return;
-    case IN_F5: open_window(W_FILES); return;
+    case IN_F5:
+        if (focus == W_BROWSER) browser_reload(br);
+        else open_window(W_FILES);
+        return;
     case IN_F6: open_window(W_EDITOR); return;
     case IN_F7: open_window(W_NET); return;
     case IN_F8: open_window(W_BROWSER); return;
