@@ -3,6 +3,9 @@
 A correctness release for the 1.1 browser. It supersedes the 1.1.0 ISO, which
 was built from the original browser commit before these fixes.
 
+**Superseded by 1.1.2**, which clears stale form focus and rejects
+public-suffix cookie domains.
+
 ## Fixes
 
 - Find cycles through every **occurrence**, not one per text node, and the

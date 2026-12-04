@@ -1976,11 +1976,7 @@ static void draw_browser(window_t *w) {
 
     /* status */
     char status[220];
-    if (v->find_open && v->find_total)
-        ksnprintf(status, sizeof status, "%s   |   match %d of %d", v->status,
-                  v->find_pos, v->find_total);
-    else
-        ksnprintf(status, sizeof status, "%s", v->status);
+    ksnprintf(status, sizeof status, "%s", v->status);
     gfx_text(cx + 8, y, status, v->failed ? C_ERR : (v->secure ? C_OK : C_DIM), 1);
     if (v->secure && v->cipher[0])
         gfx_text(cx + cw - 8 - (int)strlen(v->cipher) * 8, y, v->cipher, C_OK, 1);
@@ -3022,7 +3018,7 @@ static void handle_key(const in_event *ev) {
     case IN_F3: open_window(W_SECTIONS); return;
     case IN_F4: open_window(W_SYS); return;
     case IN_F5:
-        if (focus == W_BROWSER) browser_reload(br);
+        if (focus == W_BROWSER && br) browser_reload(br);
         else open_window(W_FILES);
         return;
     case IN_F6: open_window(W_EDITOR); return;

@@ -170,6 +170,23 @@ static void load_state(browser_t *b) {
 
 static bool domain_match(const char *cookie_domain, const char *host);
 
+/* Reject single-label and common multi-label public suffixes.  A full PSL is
+ * too large for the kernel; this covers the suffixes that would otherwise let
+ * one site plant cookies across a whole TLD or registry. */
+static bool cookie_domain_allowed(const char *dom, const char *host) {
+    static const char *const suffixes[] = {
+        "com", "org", "net", "edu", "gov", "mil", "int", "io", "co", "ai",
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+        "co.jp", "ne.jp", "or.jp", "com.br", "com.cn", "com.tw", "co.in",
+        "co.nz", "com.mx", "com.tr", "com.sg", "com.hk", "github.io",
+        "appspot.com", "herokuapp.com"
+    };
+    if (!dom[0] || !strchr(dom, '.')) return false;
+    for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; i++)
+        if (!strcasecmp(dom, suffixes[i])) return false;
+    return domain_match(dom, host);
+}
+
 static void cookie_store(browser_t *b, const char *set_cookie, const char *host, bool secure) {
     while (*set_cookie == ' ') set_cookie++;
     const char *eq = strchr(set_cookie, '=');
@@ -209,7 +226,7 @@ static void cookie_store(browser_t *b, const char *set_cookie, const char *host,
             dom[n] = 0;
             /* A page may only set a cookie for its own host or a parent
              * domain of it.  Anything else is ignored, not silently stored. */
-            if (dom[0] && domain_match(dom, host))
+            if (cookie_domain_allowed(dom, host))
                 ksnprintf(c->domain, sizeof c->domain, "%s", dom);
         } else if (!strncasecmp(attr, "path=", 5)) {
             const char *d = attr + 5;
@@ -674,11 +691,13 @@ static const char *start_page(void) {
 
 void browser_load_local(browser_t *b, const char *html, const char *label) {
     btab_t *t = cur_tab(b);
+    b->focus = NULL;
     layout_page *p = tab_page(b, b->active);
     if (!p) return;
     ksnprintf(t->url, sizeof t->url, "%s", label ? label : "");
     t->cipher[0] = 0;
     b->find_y = -1;
+    b->find_pos = b->find_total = 0;
     kfree(t->source);
     t->source_len = strlen(html);
     t->source = t->source_len ? kmalloc(t->source_len) : NULL;
@@ -695,6 +714,9 @@ static void navigate(browser_t *b, const char *url_text, bool push) {
     layout_page *p = tab_page(b, b->active);
     if (!p) return;
     ksnprintf(t->status, sizeof t->status, "Loading %s ...", url_text);
+    b->focus = NULL;
+    b->find_pos = b->find_total = 0;
+    b->find_y = -1;
     t->failed = false;
     t->loading = true;
     browser_update_view(b);
@@ -842,6 +864,7 @@ void browser_new_tab(browser_t *b) {
         return;
     }
     int idx = b->ntab++;
+    b->focus = NULL;
     memset(&b->tabs[idx], 0, sizeof b->tabs[idx]);
     b->tabs[idx].zoom = 100;
     b->tabs[idx].hist_at = -1;
@@ -850,6 +873,7 @@ void browser_new_tab(browser_t *b) {
 }
 
 void browser_close_tab(browser_t *b) {
+    b->focus = NULL;
     if (b->ntab <= 1) { browser_home(b); return; }
     if (b->tabs[b->active].page) layout_free(b->tabs[b->active].page);
     kfree(b->tabs[b->active].source);
@@ -1379,8 +1403,33 @@ int browser_selftest(char *detail, size_t cap) {
     cookie_header(b, &cu, header, sizeof header);
     br_check(strstr(header, "c=3") != NULL, "cookie path match", detail, cap);
 
+    /* Form focus must not survive a document or tab change. */
+    b->focus = b->tabs[0].page ? b->tabs[0].page->doc.body : NULL;
+    browser_load_local(b, "<html><body><p>reloaded</p></body></html>", "about:local2");
+    br_check(b->focus == NULL, "focus cleared on load", detail, cap);
+
+    /* Public suffixes must never become cookie domains. */
+    b->ncookies = 0;
+    cookie_store(b, "x=1; Domain=com", "example.com", false);
+    br_check(b->ncookies == 1 && strcmp(b->cookies[0].domain, "com") != 0,
+             "cookie public suffix rejected", detail, cap);
+    b->ncookies = 0;
+    cookie_store(b, "y=2; Domain=co.uk", "shop.co.uk", false);
+    br_check(b->ncookies == 1 && strcmp(b->cookies[0].domain, "co.uk") != 0,
+             "cookie multi-label suffix rejected", detail, cap);
+
+    /* A download must save the active tab's document. */
+    browser_load_local(b, "<html><body>alpha page</body></html>", "about:alpha");
+    browser_new_tab(b);
+    browser_load_local(b, "<html><body>beta page</body></html>", "about:beta");
+    browser_download(b);
+    fs_node *dl = fs_lookup("/home/user/Downloads/download.bin");
+    char saved[64] = "";
+    if (dl) fs_read(dl, 0, saved, sizeof saved - 1);
+    br_check(dl && strstr(saved, "beta page") != NULL, "download active tab", detail, cap);
+
     browser_destroy(b);
     if (cap && !detail[0])
-        strcpy(detail, "tabs, find cycle, zoom reflow, cookies, chunked+gzip, links ok");
+        strcpy(detail, "tabs, find cycle, zoom reflow, cookies, downloads, chunked+gzip, links ok");
     return br_fails;
 }
