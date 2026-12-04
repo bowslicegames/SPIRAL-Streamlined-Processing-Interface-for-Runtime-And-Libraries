@@ -294,6 +294,26 @@ published image:
 qemu-system-x86_64 -cdrom spiral-os-<version>.iso -m 256M
 ```
 
+### Container image
+
+The `Dockerfile` packages the same toolchain and a prebuilt ISO, published to
+the GitHub Container Registry by `.github/workflows/docker-image.yml` on every
+push to `main` and on every `v*` tag:
+
+```sh
+docker run --rm -v "$PWD/out:/out" ghcr.io/bowslicegames/spiral-streamlined-processing-interface-for-runtime-and-libraries:latest        # rebuild the ISO
+# -> out/spiral-os-<version>.iso
+docker run --rm -it ghcr.io/.../spiral-streamlined-...:latest run    # serial console, QEMU (TCG)
+docker run --rm --device /dev/kvm ghcr.io/.../spiral-streamlined-...:latest test  # self-test
+```
+
+The default command (`build`) runs `make iso` in `/spiral` and copies the ISO to
+`/out` and to `/spiral/spiral-os-<version>.iso`; `test` runs `scripts/test.sh`
+(KVM when `/dev/kvm` was passed, QEMU otherwise); `run` boots the ISO's serial
+console; `shell` opens a shell in the source tree. The workflow builds the
+image, rebuilds the ISO inside the container, and checks the ISO before pushing
+any tag, so an image whose sources no longer build is never published.
+
 `make test` boots a self-test image that exercises the heap, frame allocator,
 initrd, shell pipelines/redirection/globbing/variables, input redirection, each personality,
 binary identification, the compatibility matrix, the restartable-section

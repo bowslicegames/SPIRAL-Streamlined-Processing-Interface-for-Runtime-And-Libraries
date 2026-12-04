@@ -1,0 +1,168 @@
+name: Publish Docker image
+
+# Builds the Spiral OS container image (Dockerfile) and publishes it to the
+# GitHub Container Registry:
+#
+#   * push to main     -> :latest, :<version>, :<major>.<minor>, :sha-<commit>
+#                         (version comes from SPIRAL_VERSION in kernel.h)
+#   * push a v* tag    -> the same tags for the version in the tag name
+#   * pull request     -> builds and smoke-tests the image, pushes nothing
+#   * Actions -> Publish Docker image -> Run workflow
+#
+# The image is built once with cache and loaded locally; the smoke test below
+# rebuilds the ISO from source inside the container and checks the result
+# before anything is pushed.  Both the image and the ISO carry the same
+# SPIRAL_VERSION, which the check enforces.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Build, smoke-test and push the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Resolve image name, version and tags
+        id: meta
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # GHCR requires a lowercase repository path.
+          image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/kernel.h)"
+            if [ -z "$version" ]; then
+              echo "::error::could not read SPIRAL_VERSION from kernel/include/kernel.h"
+              exit 1
+            fi
+          fi
+          case "$version" in
+            "" | *[!0-9A-Za-z._-]*)
+              echo "::error::unusable version '$version' for a container tag"
+              exit 1
+              ;;
+          esac
+          major_minor="$(printf '%s' "$version" | cut -d. -f1-2)"
+
+          tagfile="$RUNNER_TEMP/spiral-image-tags"
+          : > "$tagfile"
+          add_tag() { printf '%s\n' "$1" >> "$tagfile"; }
+          add_tag "${image}:sha-${GITHUB_SHA:0:12}"
+          add_tag "${image}:${version}"
+          case "$major_minor" in
+            *.*) add_tag "${image}:${major_minor}" ;;
+          esac
+          # :latest only ever points at main or at a version tag.
+          if [ "$GITHUB_REF" = "refs/heads/main" ] ||
+             { [ "$GITHUB_REF_TYPE" = "tag" ] && [ "v$version" = "$GITHUB_REF_NAME" ]; }; then
+            add_tag "${image}:latest"
+          fi
+
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            cat "$tagfile"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "version $version"
+          sed 's/^/tag: /' "$tagfile"
+
+      - name: Log in to the GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image (loaded, not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: spiral-os:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test the image
+        run: |
+          set -euo pipefail
+          version="${{ steps.meta.outputs.version }}"
+          rm -rf out && mkdir -p out
+
+          # The image already contains an ISO built at image build time.
+          docker run --rm spiral-os:test shell -c \
+            'test -s /spiral/spiral-os.iso && file /spiral/spiral-os.iso && echo "image ISO ok"'
+
+          # Rebuild it from source inside the container, which is what a user of
+          # the image does: make -> make iso, copy to the /out mount.
+          docker run --rm -v "$PWD/out:/out" spiral-os:test build
+
+          iso="out/spiral-os-${version}.iso"
+          test -s "$iso"
+          file "$iso" | grep -q 'ISO 9660'
+          size=$(stat -c%s "$iso")
+          if [ "$size" -lt 1048576 ]; then
+            echo "::error::$iso is only $size bytes"
+            exit 1
+          fi
+          # The version the workflow publishes must be the version in the ISO.
+          docker run --rm spiral-os:test shell -c \
+            "sed -n 's/^#define SPIRAL_VERSION \"\\([^\"]*\\)\"/\\1/p' kernel/include/kernel.h" \
+            | grep -qx "$version"
+          echo "smoke test: $iso, $size bytes, version $version"
+
+      - name: Push the image
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          labels: |
+            org.opencontainers.image.title=Spiral OS
+            org.opencontainers.image.description=Build, test and run the Spiral OS x86_64 ISO in a container
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+
+      - name: Job summary
+        continue-on-error: true
+        run: |
+          {
+            echo "## Spiral OS container image"
+            echo
+            echo "| item | value |"
+            echo "|---|---|"
+            echo "| image | \`${{ steps.meta.outputs.image }}\` |"
+            echo "| version | \`${{ steps.meta.outputs.version }}\` |"
+            echo "| pushed | ${{ github.event_name != 'pull_request' }} |"
+            echo
+            echo '```sh'
+            echo "docker run --rm -v \"\$PWD/out:/out\" ${{ steps.meta.outputs.image }}:latest"
+            echo "docker run --rm -it ${{ steps.meta.outputs.image }}:latest run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,13 @@
+# Keep build output, local disks and release artefacts out of the image context.
+build/
+build-*/
+*.o
+*.bin
+*.iso
+*.img
+iso-root/
+serial.log
+SHA256SUMS
+__pycache__/
+*.pyc
+.git/
