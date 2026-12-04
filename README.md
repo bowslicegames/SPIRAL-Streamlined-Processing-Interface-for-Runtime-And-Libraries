@@ -301,10 +301,11 @@ the GitHub Container Registry by `.github/workflows/docker-image.yml` on every
 push to `main` and on every `v*` tag:
 
 ```sh
-docker run --rm -v "$PWD/out:/out" ghcr.io/bowslicegames/spiral-streamlined-processing-interface-for-runtime-and-libraries:latest        # rebuild the ISO
-# -> out/spiral-os-<version>.iso
-docker run --rm -it ghcr.io/.../spiral-streamlined-...:latest run    # serial console, QEMU (TCG)
-docker run --rm --device /dev/kvm ghcr.io/.../spiral-streamlined-...:latest test  # self-test
+IMG=ghcr.io/bowslicegames/spiral-streamlined-processing-interface-for-runtime-and-libraries:latest
+
+docker run --rm -v "$PWD/out:/out" "$IMG"          # rebuild the ISO -> out/spiral-os-<version>.iso
+docker run --rm -it "$IMG" run                      # serial console, QEMU (TCG)
+docker run --rm --device /dev/kvm "$IMG" test       # self-test (QEMU without KVM)
 ```
 
 The default command (`build`) runs `make iso` in `/spiral` and copies the ISO to
