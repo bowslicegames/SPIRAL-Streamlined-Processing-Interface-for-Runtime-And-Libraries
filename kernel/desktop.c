@@ -2051,7 +2051,9 @@ static void draw_browser(window_t *w) {
         if (br_dl_panel.x < br_page_rect.x) br_dl_panel.x = br_page_rect.x + 4;
         gfx_fill(br_dl_panel.x, br_dl_panel.y, br_dl_panel.w, br_dl_panel.h, 0x122033);
         gfx_frame(br_dl_panel.x, br_dl_panel.y, br_dl_panel.w, br_dl_panel.h, C_ACCENT);
-        gfx_text(br_dl_panel.x + 6, br_dl_panel.y + 6, "Downloads", C_ACCENT, 1);
+        char dlhead[32];
+        ksnprintf(dlhead, sizeof dlhead, "Downloads (%d)", v->downloads);
+        gfx_text(br_dl_panel.x + 6, br_dl_panel.y + 6, dlhead, C_ACCENT, 1);
         if (!dn)
             gfx_text(br_dl_panel.x + 6, br_dl_panel.y + 24, "none yet", C_MUTED, 1);
         for (int i = 0; i < rows; i++)

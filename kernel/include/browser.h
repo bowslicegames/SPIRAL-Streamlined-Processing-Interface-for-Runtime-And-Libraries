@@ -61,7 +61,6 @@ void browser_paint(browser_t *b, int x, int y, int w, int h);
 void browser_find_open(browser_t *b, bool open);
 void browser_find_set(browser_t *b, const char *needle);
 void browser_find_next(browser_t *b);
-const char *browser_find_text(browser_t *b);
 
 /* Bookmarks, history and downloads. */
 bool browser_bookmarked(browser_t *b);
@@ -77,7 +76,6 @@ int  browser_download_count(browser_t *b);
 void browser_load_local(browser_t *b, const char *html, const char *label);
 
 const browser_view_t *browser_view(browser_t *b);
-bool browser_busy(browser_t *b);
 
 /* Parsing helpers exposed for the kernel self-test. */
 int browser_selftest(char *detail, size_t cap);

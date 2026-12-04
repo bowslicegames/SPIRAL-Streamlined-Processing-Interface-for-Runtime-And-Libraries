@@ -1,7 +1,10 @@
 # Spiral OS 1.1.0
 
 This release adds a graphical browser engine with HTTPS, a TLS stack, image
-decoders and window resizing. It is cut from the `main` branch after the
+decoders and window resizing.
+
+**Superseded by 1.1.1.** The 1.1.0 ISO was published before the browser
+cookie, find, shortcut and download fixes landed; use 1.1.1. It is cut from the `main` branch after the
 self-test suite passed; the ISO is built by the release workflow.
 
 ## Browser engine

@@ -20,6 +20,8 @@ typedef struct {
     int  scroll, zoom;
     bool secure;
     char cipher[48];
+    char *source;                 /* this tab's document, for downloads */
+    size_t source_len;
     char hist[12][256];
     int  nhist, hist_at;
     bool failed, loading;
@@ -64,7 +66,7 @@ struct browser {
     int    ndownloads;
     char   find[64];
     int    find_pos, find_total;
-    int    find_node, find_y;
+    int    find_x, find_y, find_w, find_h;
     bool   find_open;
     void (*pump)(void *);
     void  *pump_ctx;
@@ -676,8 +678,11 @@ void browser_load_local(browser_t *b, const char *html, const char *label) {
     if (!p) return;
     ksnprintf(t->url, sizeof t->url, "%s", label ? label : "");
     t->cipher[0] = 0;
-    b->find_node = -1;
     b->find_y = -1;
+    kfree(t->source);
+    t->source_len = strlen(html);
+    t->source = t->source_len ? kmalloc(t->source_len) : NULL;
+    if (t->source) memcpy(t->source, html, t->source_len);
     page_load(p, html, strlen(html), "https://spiral.local/");
     layout_current(b);
     title_from_page(b);
@@ -707,8 +712,11 @@ static void navigate(browser_t *b, const char *url_text, bool push) {
     ksnprintf(t->url, sizeof t->url, "%s", r.final_url);
     t->secure = r.secure;
     ksnprintf(t->cipher, sizeof t->cipher, "%s", r.cipher);
-    b->find_node = -1;
     b->find_y = -1;
+    kfree(t->source);
+    t->source_len = r.len;
+    t->source = r.len ? kmalloc(r.len) : NULL;
+    if (t->source) memcpy(t->source, b->body, r.len);
     b->body_len = r.len;
     ksnprintf(b->body_url, sizeof b->body_url, "%s", r.final_url);
     ksnprintf(b->body_ct, sizeof b->body_ct, "%s", r.content_type);
@@ -844,6 +852,7 @@ void browser_new_tab(browser_t *b) {
 void browser_close_tab(browser_t *b) {
     if (b->ntab <= 1) { browser_home(b); return; }
     if (b->tabs[b->active].page) layout_free(b->tabs[b->active].page);
+    kfree(b->tabs[b->active].source);
     memmove(&b->tabs[b->active], &b->tabs[b->active + 1],
             sizeof b->tabs[0] * (size_t)(b->ntab - b->active - 1));
     b->ntab--;
@@ -908,7 +917,6 @@ static void browser_update_view(browser_t *b) {
 }
 
 const browser_view_t *browser_view(browser_t *b) { return b ? &b->view : NULL; }
-bool browser_busy(browser_t *b) { return b ? cur_tab(b)->loading : false; }
 
 /* --------------------------------------------------------- interaction */
 
@@ -1048,14 +1056,18 @@ void browser_paint(browser_t *b, int x, int y, int w, int h) {
     if (b->find[0] && b->find_y >= 0) {
         int zoom = t->zoom ? t->zoom : 100;
         int py = y + (b->find_y - t->scroll) * zoom / 100;
-        int ph = 16 * zoom / 100 + 2;
-        if (py + ph > y && py < y + h) {
+        int ph = (b->find_h > 0 ? b->find_h : 16) * zoom / 100 + 2;
+        int px = x + b->find_x * zoom / 100 - 2;
+        int pw = (b->find_w > 0 ? b->find_w : 8) * zoom / 100 + 4;
+        if (px < x) px = x + 1;
+        if (px + pw > x + w) pw = x + w - px;
+        if (pw > 2 && py + ph > y && py < y + h) {
             int top = py < y ? y : py;
             int bottom = py + ph > y + h ? y + h : py + ph;
-            gfx_fill(x + 1, top, w - 2, 2, 0xf2c14e);
-            gfx_fill(x + 1, bottom - 2, w - 2, 2, 0xf2c14e);
-            gfx_fill(x + 1, top, 2, bottom - top, 0xf2c14e);
-            gfx_fill(x + w - 3, top, 2, bottom - top, 0xf2c14e);
+            gfx_fill(px, top, pw, 2, 0xf2c14e);
+            gfx_fill(px, bottom - 2, pw, 2, 0xf2c14e);
+            gfx_fill(px, top, 2, bottom - top, 0xf2c14e);
+            gfx_fill(px + pw - 2, top, 2, bottom - top, 0xf2c14e);
         }
     }
 }
@@ -1067,7 +1079,6 @@ void browser_find_open(browser_t *b, bool open) {
     if (!open) {
         b->find_pos = b->find_total = 0;
         b->find[0] = 0;
-        b->find_node = -1;
         b->find_y = -1;
     }
     browser_update_view(b);
@@ -1077,7 +1088,6 @@ void browser_find_set(browser_t *b, const char *needle) {
     ksnprintf(b->find, sizeof b->find, "%s", needle ? needle : "");
     b->find_pos = 0;
     b->find_total = 0;
-    b->find_node = -1;
     b->find_y = -1;
     browser_find_next(b);
 }
@@ -1085,15 +1095,15 @@ void browser_find_set(browser_t *b, const char *needle) {
 void browser_find_next(browser_t *b) {
     btab_t *t = cur_tab(b);
     if (!b->find[0] || !t->page) return;
-    int y = 0, index = 0, total = 0;
-    dom_node *n = page_find(t->page, b->find, b->find_node, &y, &index, &total);
-    if (!n && b->find_node >= 0)                /* wrap to the first match */
-        n = page_find(t->page, b->find, -1, &y, &index, &total);
+    int x = 0, y = 0, w = 0, h = 0, index = 0, total = 0;
+    dom_node *n = page_find_at(t->page, b->find, b->find_pos, &x, &y, &w, &h,
+                               &index, &total);
+    if (!n)                                    /* wrap to the first match */
+        n = page_find_at(t->page, b->find, 0, &x, &y, &w, &h, &index, &total);
     if (!n) {
         ksnprintf(t->status, sizeof t->status, "No match for \"%s\"", b->find);
         b->find_total = 0;
         b->find_pos = 0;
-        b->find_node = -1;
         b->find_y = -1;
         browser_update_view(b);
         return;
@@ -1104,14 +1114,15 @@ void browser_find_next(browser_t *b) {
     t->scroll = target;
     b->find_total = total;
     b->find_pos = index + 1;
-    b->find_node = (int)(n - t->page->doc.nodes);
+    b->find_x = x;
     b->find_y = y;
+    b->find_w = w;
+    b->find_h = h;
     ksnprintf(t->status, sizeof t->status, "\"%s\": match %d of %d",
               b->find, b->find_pos, total);
     browser_update_view(b);
 }
 
-const char *browser_find_text(browser_t *b) { return b ? b->find : ""; }
 
 /* ------------------------------------------------- bookmarks/downloads */
 
@@ -1155,14 +1166,14 @@ void browser_open_mark(browser_t *b, int i) {
 
 void browser_download(browser_t *b) {
     btab_t *t = cur_tab(b);
-    if (!b->body_len || !b->body_url[0]) {
+    if (!t->source || !t->source_len) {
         ksnprintf(t->status, sizeof t->status, "Nothing to download");
         browser_update_view(b);
         return;
     }
     ensure_dir();
     char name[96];
-    const char *slash = strrchr(b->body_url, '/');
+    const char *slash = strrchr(t->url, '/');
     ksnprintf(name, sizeof name, "%s", slash && slash[1] ? slash + 1 : "download.bin");
     for (char *p = name; *p; p++)
         if (*p == '?' || *p == ':' || *p == '*' || *p == '"' || *p == '<' ||
@@ -1178,12 +1189,12 @@ void browser_download(browser_t *b) {
     if (!f) fs_create(path, &f);
     if (f) {
         fs_truncate(f);
-        fs_write(f, 0, b->body, b->body_len);
+        fs_write(f, 0, t->source, t->source_len);
         ksnprintf(b->downloads[b->ndownloads].name, sizeof b->downloads[0].name, "%s", name);
-        b->downloads[b->ndownloads].bytes = (int)b->body_len;
+        b->downloads[b->ndownloads].bytes = (int)t->source_len;
         b->ndownloads++;
         ksnprintf(t->status, sizeof t->status, "Saved %s (%lu bytes)",
-                  path, (unsigned long)b->body_len);
+                  path, (unsigned long)t->source_len);
     } else {
         ksnprintf(t->status, sizeof t->status, "Could not write %s", path);
     }
@@ -1219,8 +1230,10 @@ browser_t *browser_new(void) {
 
 void browser_destroy(browser_t *b) {
     if (!b) return;
-    for (int i = 0; i < b->ntab; i++)
+    for (int i = 0; i < b->ntab; i++) {
         if (b->tabs[i].page) layout_free(b->tabs[i].page);
+        kfree(b->tabs[i].source);
+    }
     kfree(b->body);
     kfree(b);
 }
@@ -1246,6 +1259,14 @@ int browser_selftest(char *detail, size_t cap) {
     char chunked[] = "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
     size_t n = dechunk(chunked, strlen(chunked));
     br_check(n == 11 && !strncmp(chunked, "hello world", 11), "chunked decode", detail, cap);
+
+    const char raw[] = "HTTP/1.1 302 Found\r\nLocation: /next\r\n"
+                       "Content-Type: text/html; charset=utf-8\r\n\r\n";
+    char hv[64];
+    br_check(find_hdr(raw, strlen(raw), "Location", hv, sizeof hv) &&
+             !strcmp(hv, "/next"), "header parse", detail, cap);
+    br_check(find_hdr(raw, strlen(raw), "Content-Type", hv, sizeof hv) &&
+             !strncmp(hv, "text/html", 9), "content type parse", detail, cap);
 
     uint8_t gz[64];
     const char *msg = "Spiral gzip test ok";

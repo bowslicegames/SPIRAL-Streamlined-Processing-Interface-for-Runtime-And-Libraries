@@ -341,9 +341,12 @@ int xhci_hid_translate(uint8_t usage, bool shift, bool ctrl, bool num,
             case 'c': return IN_CTRL_C;
             case 'd': return IN_CTRL_D;
             case 'e': return IN_CTRL_E;
+            case 'f': return IN_CTRL_F;
             case 'k': return IN_CTRL_K;
             case 'l': return IN_CTRL_L;
+            case 'r': return IN_CTRL_R;
             case 's': return IN_CTRL_S;
+            case 't': return IN_CTRL_T;
             case 'u': return IN_CTRL_U;
             case 'w': return IN_CTRL_W;
             default: break;

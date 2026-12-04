@@ -1125,51 +1125,64 @@ int page_node_y(layout_page *p, dom_node *node, int zoom) {
     return 0;
 }
 
-static bool ci_contains(const char *hay, int hlen, const char *needle) {
-    int nlen = (int)strlen(needle);
-    if (!nlen) return false;
-    for (int i = 0; i + nlen <= hlen; i++) {
-        int k = 0;
-        while (k < nlen) {
-            char a = hay[i + k], b = needle[k];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-            if (a != b) break;
-            k++;
-        }
-        if (k == nlen) return true;
+static bool ci_match_at(const char *hay, int hlen, int at, const char *needle, int nlen) {
+    if (at < 0 || at + nlen > hlen) return false;
+    for (int k = 0; k < nlen; k++) {
+        char a = hay[at + k], b = needle[k];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return false;
     }
-    return false;
+    return true;
 }
 
-dom_node *page_find(layout_page *p, const char *needle, int from_node,
-                    int *found_y, int *index, int *total) {
+dom_node *page_find_at(layout_page *p, const char *needle, int from_occ,
+                       int *found_x, int *found_y, int *found_w, int *found_h,
+                       int *index, int *total) {
+    if (found_x) *found_x = 0;
     if (found_y) *found_y = 0;
+    if (found_w) *found_w = 0;
+    if (found_h) *found_h = 0;
     if (total) *total = 0;
     if (index) *index = -1;
     if (!p || !needle || !needle[0]) return NULL;
-    int count = 0, hit = -1;
+    int nlen = (int)strlen(needle);
+    int count = 0, hit = -1, hit_off = 0;
     dom_node *hit_node = NULL;
     for (int i = 0; i < p->doc.nnodes; i++) {
         dom_node *n = &p->doc.nodes[i];
         if (n->type != DOM_TEXT || !n->text) continue;
         if (n->parent && (!strcmp(n->parent->tag, "script") || !strcmp(n->parent->tag, "style")))
             continue;
-        if (!ci_contains(n->text, (int)n->text_len, needle)) continue;
-        if (hit < 0 && i > from_node) { hit = count; hit_node = n; }
-        count++;
+        int hlen = (int)n->text_len;
+        for (int off = 0; off + nlen <= hlen; ) {
+            if (!ci_match_at(n->text, hlen, off, needle, nlen)) { off++; continue; }
+            if (hit < 0 && count >= from_occ) { hit = count; hit_node = n; hit_off = off; }
+            count++;
+            off += nlen;
+        }
     }
     if (total) *total = count;
     if (index) *index = hit;
     if (!hit_node) return NULL;
-    int y = 0;
-    for (int i = 0; i < p->nfrags; i++)
-        if (p->frags[i].node == (uint16_t)(hit_node - p->doc.nodes)) {
-            y = p->frags[i].y;
-            break;
-        }
-    if (found_y) *found_y = y;
+    uint16_t node_idx = (uint16_t)(hit_node - p->doc.nodes);
+    for (int i = 0; i < p->nfrags; i++) {
+        layout_frag *f = &p->frags[i];
+        if (f->node != node_idx || hit_off < f->off || hit_off >= f->off + f->len) continue;
+        int advance = f->len ? f->w / f->len : 8;
+        if (advance < 1) advance = 1;
+        if (found_x) *found_x = f->x + (hit_off - f->off) * advance;
+        if (found_y) *found_y = f->y;
+        if (found_w) *found_w = nlen * advance;
+        if (found_h) *found_h = f->h;
+        break;
+    }
     return hit_node;
+}
+
+dom_node *page_find(layout_page *p, const char *needle, int from_occ,
+                    int *found_y, int *index, int *total) {
+    return page_find_at(p, needle, from_occ, NULL, found_y, NULL, NULL, index, total);
 }
 
 /* ---------------------------------------------------------------- forms */

@@ -21,11 +21,11 @@ measures:
 | Requirement | Windows 11 minimum | Spiral baseline | Spiral measured (spiral-vm, KVM, 256 MiB) |
 |---|---|---|---|
 | CPU | 1 GHz, 2 cores, UEFI, TPM 2.0 | any x86_64 with long mode + NX | x86_64 processor, 1 vCPU, nx |
-| RAM | 4 GiB | **128 MiB required** | 255 MiB usable, 110-155 ms boot |
+| RAM | 4 GiB | **128 MiB required** | 255 MiB usable, 150-200 ms boot |
 | Storage | 64 GiB | **16 MiB recommended** (a disk is optional) | 16 MiB IDE disk; QEMU AHCI/NVMe tested separately |
 | Firmware | UEFI + Secure Boot | Multiboot 1 or 2; BIOS and UEFI/OVMF boot-tested | multiboot2; QEMU BIOS + UEFI/OVMF for the ISO |
-| Boot time to shell | tens of seconds on typical hardware | **<= 3000 ms** | 110-155 ms |
-| Image / runtime footprint | ~20+ GiB installed | ~16 MiB heap + frames, no libc | 3988 KiB heap, 2048 frames |
+| Boot time to shell | tens of seconds on typical hardware | **<= 3000 ms** | 150-200 ms |
+| Image / runtime footprint | ~20+ GiB installed | 24 MiB heap + 8 MiB frames, no libc | 24290 KiB heap, 2048 frames |
 | Telemetry / account | telemetry and a Microsoft account | none: no network account is required | `nic none`, fully offline boot |
 | Kernel write protection | yes | **CR0.WP=1, kernel text R-X + data NX** | PASS after the baseline caught WP=0 and the RWX kernel segment |
 | Supervisor access guard | SMEP + SMAP | **CR4.SMEP when offered** | SMEP on; SMAP stays off until every user copy has STAC/CLAC |

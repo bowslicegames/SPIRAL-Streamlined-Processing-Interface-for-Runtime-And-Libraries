@@ -88,8 +88,13 @@ void page_paint(layout_page *p, int ox, int oy, int vw, int vh,
                 int scroll_css, int zoom);
 dom_node *page_node_at(layout_page *p, int px, int py, int scroll_css, int zoom);
 int  page_node_y(layout_page *p, dom_node *node, int zoom);
-dom_node *page_find(layout_page *p, const char *needle, int from_node,
+dom_node *page_find(layout_page *p, const char *needle, int from_occ,
                     int *found_y, int *index, int *total);
+/* Occurrence-level find: from_occ is a zero-based match number, and the hit
+ * reports the exact fragment box so the caller can outline the word. */
+dom_node *page_find_at(layout_page *p, const char *needle, int from_occ,
+                       int *found_x, int *found_y, int *found_w, int *found_h,
+                       int *index, int *total);
 
 /* Subresources. */
 int  page_style_links(const layout_page *p);
