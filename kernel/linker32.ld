@@ -60,5 +60,7 @@ SECTIONS
         *(.eh_frame .eh_frame_hdr)
     }
 
-    ASSERT(_stage1_end < 0x00200000, "stage 1 must stay inside the low 2 MiB identity map")
+    /* boot32.S identity-maps 0..4 MiB (boot_pd[0] and boot_pd[1]); the
+     * stage-1 image and its stack must stay inside that window. */
+    ASSERT(_stage1_end < 0x00400000, "stage 1 must stay inside the low 4 MiB identity map")
 }

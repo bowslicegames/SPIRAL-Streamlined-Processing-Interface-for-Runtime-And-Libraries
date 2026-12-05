@@ -8,6 +8,16 @@
 
 #define PART_MAX 16
 
+#ifndef ENOTEMPTY
+#define ENOTEMPTY 39
+#endif
+#ifndef EFBIG
+#define EFBIG 27
+#endif
+
+/* Shared CRC-32 (IEEE 802.3, reflected) used by both tables and journal. */
+uint32_t part_crc32(const void *data, size_t len);
+
 typedef struct {
     uint64_t start_lba;
     uint64_t sectors;
@@ -43,6 +53,44 @@ int  spiralfs_import_tree(spiralfs_t *fs, fs_node *root);   /* installer copy */
 int  spiralfs_export_tree(spiralfs_t *fs, fs_node *root);
 int  spiralfs_statfs(spiralfs_t *fs, uint64_t *blocks, uint64_t *free_blocks,
                      uint64_t *files, uint64_t *journal_replays);
+
+/* File operations.  Paths are absolute and canonical; "." is accepted, ".."
+ * is not (the filesystem does not store a parent pointer). */
+typedef struct {
+    char     name[56];
+    uint32_t inode;
+    uint8_t  type;          /* 1 file, 2 directory */
+    uint32_t size;
+} spiralfs_dirent_t;
+
+typedef struct {
+    uint32_t inode;
+    uint8_t  type;
+    uint16_t links;
+    uint32_t size;
+    uint32_t blocks;        /* allocated data blocks */
+} spiralfs_stat_t;
+
+int  spiralfs_mkdir(spiralfs_t *fs, const char *path);
+int  spiralfs_create(spiralfs_t *fs, const char *path, bool dir, uint32_t *ino);
+int  spiralfs_write(spiralfs_t *fs, const char *path, uint64_t off,
+                    const void *buf, size_t len);
+long spiralfs_read(spiralfs_t *fs, const char *path, uint64_t off,
+                   void *buf, size_t len);
+int  spiralfs_truncate(spiralfs_t *fs, const char *path, uint64_t size);
+int  spiralfs_unlink(spiralfs_t *fs, const char *path);
+int  spiralfs_rename(spiralfs_t *fs, const char *from, const char *to);
+int  spiralfs_list(spiralfs_t *fs, const char *path, spiralfs_dirent_t *out,
+                   int max);
+int  spiralfs_stat(spiralfs_t *fs, const char *path, spiralfs_stat_t *out);
+
+/* Fault injection for the crash tests: 1 after the pending journal header,
+ * 2 after the records, 3 after the commit header, 4 after the checkpoint. */
+extern void (*spiralfs_test_hook)(int point);
+#define SPIRALFS_HOOK_PENDING  1
+#define SPIRALFS_HOOK_RECORDS  2
+#define SPIRALFS_HOOK_COMMIT   3
+#define SPIRALFS_HOOK_DONE     4
 
 /* Unit vectors on an in-memory block device: format, create/write/read,
  * crash replay, checksum rejection, ENOSPC. */
