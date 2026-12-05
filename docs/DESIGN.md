@@ -59,11 +59,13 @@ replicate:
   warns). User mappings are W^X, live in private page tables, and CR0.WP now
   write-protects kernel pages after the baseline caught it being off; ring 3 +
   NX + U/S pages + WP is a start, not a security architecture.
-* **Scale.** A 16-slot round-robin, timer-preemptive process table (one CPU),
-  cooperative kernel threads, IPv4 plus an IPv6 foundation (link-local,
-  SLAAC/global, UDP6, QEMU user-network IPv6 and synthetic external ND; no
-  IPv6 TCP, DHCPv6, TLS or firewall language), one ATA
-  disk and no partitions or journal. Storage is a whole-tree snapshot, not a
+* **Scale.** A 16-slot priority-aware, timer-preemptive process table
+  (processes still run on the bootstrap CPU; APs boot and idle), cooperative
+  kernel threads, IPv4 plus an IPv6 foundation (link-local, SLAAC/global,
+  UDP6, client TCP6, QEMU user-network IPv6 and synthetic external ND; no
+  DHCPv6, TLS or firewall language), one ATA disk, MBR/GPT parsing and a
+  journalled filesystem that is not yet the root. Storage is a whole-tree
+  snapshot, not a
   general filesystem.
 * **ABI coverage.** The Linux syscall list is ~40 calls; glibc-level programs
   need far more. The Win32 shim is 13 functions; real Windows software needs
@@ -141,8 +143,9 @@ same reason.
 
 * **Win:** two CPU-bound processes really share the CPU, and a fault or exit
   in one does not kill the other.
-* **Cost:** one CPU, no priorities, no fairness accounting, cooperative
-  kernel threads and no SMP. `wait4` blocks correctly, but a process stuck in
+* **Cost:** processes stay on one CPU, there is no fairness accounting,
+  kernel threads are cooperative, and APs boot but run no processes. `wait4`
+  blocks correctly, but a process stuck in
   another blocking syscall is not preempted, and kernel threads cannot be
   preempted while inside a kernel data structure.
 

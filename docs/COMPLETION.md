@@ -326,7 +326,7 @@ worthwhile.
 | User space | 2 / 10 | No libc, no dynamic linking, no users |
 | Reliability | 4 / 10 | No fault injection, limited recovery |
 | Performance | 2 / 10 | Most numbers unmeasured |
-| Testing | 5 / 10 | No fuzzing, no sanitised kernel, single vCPU |
+| Testing | 5 / 10 | No fuzzing, no sanitised kernel; four vCPUs boot, APs idle |
 | Documentation | 6 / 10 | Accurate but incomplete |
 | Completeness | 2 / 10 | Many NOT STARTED items above |
 

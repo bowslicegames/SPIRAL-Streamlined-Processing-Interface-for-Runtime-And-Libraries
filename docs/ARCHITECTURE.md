@@ -351,8 +351,9 @@ implements ICMPv6 echo, router solicitation/advertisements/SLAAC and UDP6.
 `::1` is a real
 internal loopback path. `make test-net` drives RS/RA/SLAAC and pings through
 QEMU's user-network IPv6 router; the self-test also drives ND, echo and UDP6
-against a synthetic external L2 peer. IPv6 TCP, DHCPv6 and a real LAN/Internet
-upstream router are not implemented.
+against a synthetic external L2 peer. TCP over IPv6 is client-only (no
+listen/accept); DHCPv6 and a real LAN/Internet upstream router are not
+implemented.
 
 Kernel threads live in `kthread.c`: each has its own 16 KiB kernel stack and a
 saved `kernel_ctx_t`, and switches only at an explicit `kthread_yield()` or

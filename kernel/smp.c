@@ -25,6 +25,12 @@ typedef struct {
     uint64_t entry;      /* 0x18: C entry, called through ebx/rax    */
 } tramp_data_t;
 
+/* kernel/isr.S reads these fields at fixed low-memory offsets. */
+_Static_assert(__builtin_offsetof(tramp_data_t, cr3)   == 0x00, "tramp cr3");
+_Static_assert(__builtin_offsetof(tramp_data_t, stack) == 0x08, "tramp stack");
+_Static_assert(__builtin_offsetof(tramp_data_t, index) == 0x10, "tramp index");
+_Static_assert(__builtin_offsetof(tramp_data_t, entry) == 0x18, "tramp entry");
+
 
 static smp_cpu_t cpus[SMP_MAX_CPUS];
 static int ncpu;
