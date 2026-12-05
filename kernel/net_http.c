@@ -491,7 +491,7 @@ int net_http_selftest(stream_t *out) {
         fails++;
     }
 
-    static char resp[] = "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n"
+    static const char resp[] = "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n"
                          "Content-Type: text/plain\r\n\r\nhello";
     http_parsed_t p;
     if (!http_parse_response(resp, strlen(resp), &p) || p.status != 200 ||
@@ -500,19 +500,29 @@ int net_http_selftest(stream_t *out) {
         stream_printf(out, "  network: http response parser\n");
         fails++;
     }
-    static char chunked[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    static const char chunked[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                             "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
     if (!http_parse_response(chunked, strlen(chunked), &p) || !p.chunked) {
         stream_printf(out, "  network: chunked response marker\n");
         fails++;
     } else {
-        size_t n = http_dechunk(chunked + p.body_off, strlen(chunked) - p.body_off);
-        if (n != 9 || strncmp(chunked + p.body_off, "Wikipedia", 9)) {
+        /* http_dechunk() rewrites its buffer in place.  Decoding the fixture
+         * itself made a second run of this suite parse the mutated bytes,
+         * and a stale body offset then ran past the fixture into the
+         * neighbouring one.  Decode a copy: the fixtures stay immutable and
+         * the check is repeatable. */
+        char work[128];
+        size_t blen = strlen(chunked) - p.body_off;
+        if (blen > sizeof work - 1) blen = sizeof work - 1;
+        memcpy(work, chunked + p.body_off, blen);
+        work[blen] = 0;
+        size_t n = http_dechunk(work, blen);
+        if (n != 9 || strncmp(work, "Wikipedia", 9)) {
             stream_printf(out, "  network: chunked decoder\n");
             fails++;
         }
     }
-    static char bad[] = "not http at all";
+    static const char bad[] = "not http at all";
     if (http_parse_response(bad, strlen(bad), &p)) {
         stream_printf(out, "  network: http parser accepted garbage\n");
         fails++;
