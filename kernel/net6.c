@@ -1,4 +1,11 @@
-/* Spiral - IPv6, ICMPv6, neighbour discovery and UDP6 */
+/* Spiral - IPv6, ICMPv6, neighbour discovery, UDP6 and TCP6
+ *
+ * The stage-1 loader embeds this kernel in the low 2 MiB identity window, so
+ * every kilobyte of text counts.  Optimising this file for size keeps the
+ * IPv6 transport well inside that budget without changing behaviour. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("Os")
+#endif
 #include "net6.h"
 #include "net.h"
 #include "net_internal.h"
@@ -11,6 +18,37 @@
 #define ICMP6_NA 136
 #define ICMP6_ECHO_REQ 128
 #define ICMP6_ECHO_REP 129
+
+/* TCP over IPv6.  One segment may carry at most NET6_MSS bytes, and a
+ * connection buffers NET6_TCP_RX bytes of in-order receive data. */
+#define TCP6_FIN 0x01
+#define TCP6_SYN 0x02
+#define TCP6_RST 0x04
+#define TCP6_PSH 0x08
+#define TCP6_ACK 0x10
+#define TCP6_MSS 1200
+#define TCP6_RX  8192
+#define TCP6_OOO 4
+
+/* kernel.h has no timeout/reset errno yet; keep the Linux numbers local so
+ * the socket API reports the same values the personas expect. */
+#ifndef ETIMEDOUT
+#define ETIMEDOUT 110
+#endif
+#ifndef ECONNRESET
+#define ECONNRESET 104
+#endif
+
+enum {
+    TCP6_CLOSED = 0,
+    TCP6_LISTEN,
+    TCP6_SYN_SENT,
+    TCP6_SYN_RCVD,
+    TCP6_ESTABLISHED,
+    TCP6_FIN_WAIT,
+    TCP6_CLOSE_WAIT,
+    TCP6_LAST_ACK,
+};
 
 typedef struct __attribute__((packed)) {
     uint8_t  vtc;
@@ -28,12 +66,31 @@ typedef struct __attribute__((packed)) {
 typedef struct {
     bool used;
     uint16_t lport;
+    uint8_t proto;                 /* 0 = UDP6, 1 = TCP6 */
     int qn;
     struct {
         uint16_t len, port;
         net6_addr_t src;
         uint8_t data[NET6_PAYLOAD];
     } q[3];
+
+    /* TCP state.  A socket is either a UDP datagram endpoint (proto 0, the
+     * original behaviour) or a TCP connection/listener. */
+    uint8_t  tcp_state;
+    net6_addr_t peer;
+    uint16_t rport;
+    uint32_t snd_una, snd_nxt, rcv_nxt, isn;
+    bool     fin_sent, fin_rcvd, reset, refused, accepted, eof;
+    uint8_t  retries;
+    size_t   rx_len;               /* in-order bytes waiting for the app */
+    uint8_t  rx[TCP6_RX];
+    struct {
+        bool     used;
+        uint32_t seq;
+        uint16_t len;
+        uint8_t  data[TCP6_MSS];
+    } ooo[TCP6_OOO];
+
     uint32_t rx_bytes, tx_bytes;
 } sock6_t;
 
@@ -525,6 +582,352 @@ long net6_recvfrom(int id, void *buf, size_t len,
     return (long)n;
 }
 
+/* ----------------------------------------------------------- TCP over IPv6 */
+
+static uint32_t be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+/* Serial-number comparison: valid while both sides are within 2^31. */
+static int seq_cmp(uint32_t a, uint32_t b) { return (int32_t)(a - b); }
+
+static sock6_t *tcp_sock(int id) {
+    sock6_t *s = sock_get(id);
+    return s && s->proto ? s : NULL;
+}
+
+/* Transmit one segment at an explicit sequence number.  The explicit form is
+ * what retransmission uses: snd_nxt has already moved past the data. */
+static bool tcp6_emit_at(sock6_t *s, uint32_t seq, uint8_t flags,
+                         const void *data, size_t len) {
+    if (!s || !s->rport || len > TCP6_MSS) return false;
+    static uint8_t seg[20 + TCP6_MSS];
+    memset(seg, 0, 20);
+    seg[0] = (uint8_t)(s->lport >> 8);
+    seg[1] = (uint8_t)s->lport;
+    seg[2] = (uint8_t)(s->rport >> 8);
+    seg[3] = (uint8_t)s->rport;
+    put32(seg + 4, seq);
+    put32(seg + 8, s->rcv_nxt);
+    seg[12] = (uint8_t)(5u << 4);                 /* data offset 5, no options */
+    seg[13] = flags;
+    uint16_t wnd = (uint16_t)(TCP6_RX - s->rx_len);
+    seg[14] = (uint8_t)(wnd >> 8);
+    seg[15] = (uint8_t)wnd;
+    if (len && data) memcpy(seg + 20, data, len);
+    const uint8_t *src = source_for(&s->peer);
+    uint16_t c = l4_checksum(src, s->peer.b, 6, seg, 20 + len);
+    seg[16] = (uint8_t)(c >> 8);
+    seg[17] = (uint8_t)c;
+    uint8_t mac[6];
+    if (!resolve(&s->peer, mac, 700)) return false;
+    return emit_from(src, &s->peer, 6, 64, seg, 20 + len, mac);
+}
+
+static void tcp6_rst(const net6_addr_t *to, uint16_t to_port, uint16_t from_port,
+                     uint32_t seq, uint32_t ack, bool with_ack) {
+    uint8_t seg[20];
+    memset(seg, 0, sizeof seg);
+    seg[0] = (uint8_t)(from_port >> 8);
+    seg[1] = (uint8_t)from_port;
+    seg[2] = (uint8_t)(to_port >> 8);
+    seg[3] = (uint8_t)to_port;
+    put32(seg + 4, seq);
+    put32(seg + 8, ack);
+    seg[12] = (uint8_t)(5u << 4);
+    seg[13] = (uint8_t)(TCP6_RST | (with_ack ? TCP6_ACK : 0));
+    const uint8_t *src = source_for(to);
+    uint16_t c = l4_checksum(src, to->b, 6, seg, sizeof seg);
+    seg[16] = (uint8_t)(c >> 8);
+    seg[17] = (uint8_t)c;
+    uint8_t mac[6];
+    if (!resolve(to, mac, 300)) return;
+    emit_from(src, to, 6, 64, seg, sizeof seg, mac);
+}
+
+static void tcp6_rx_append(sock6_t *s, const uint8_t *data, size_t len) {
+    if (len > TCP6_RX - s->rx_len) len = TCP6_RX - s->rx_len;
+    if (!len) return;
+    memcpy(s->rx + s->rx_len, data, len);
+    s->rx_len += len;
+    s->rx_bytes += (uint32_t)len;
+}
+
+/* Move buffered out-of-order segments into the receive stream as the gap
+ * closes.  A buffer that never closes is bounded by TCP6_OOO. */
+static void tcp6_drain_ooo(sock6_t *s) {
+    bool progress = true;
+    while (progress) {
+        progress = false;
+        for (int i = 0; i < TCP6_OOO; i++) {
+            if (!s->ooo[i].used || s->ooo[i].seq != s->rcv_nxt) continue;
+            tcp6_rx_append(s, s->ooo[i].data, s->ooo[i].len);
+            s->rcv_nxt += s->ooo[i].len;
+            s->ooo[i].used = false;
+            progress = true;
+        }
+    }
+}
+
+static void tcp6_ooo_store(sock6_t *s, uint32_t seq, const uint8_t *data, size_t len) {
+    if (len > TCP6_MSS) return;
+    for (int i = 0; i < TCP6_OOO; i++) {
+        if (s->ooo[i].used && s->ooo[i].seq == seq && s->ooo[i].len == len) return;
+    }
+    for (int i = 0; i < TCP6_OOO; i++) {
+        if (!s->ooo[i].used) {
+            s->ooo[i].used = true;
+            s->ooo[i].seq = seq;
+            s->ooo[i].len = (uint16_t)len;
+            memcpy(s->ooo[i].data, data, len);
+            return;
+        }
+    }
+    /* No room: drop it.  The peer will retransmit after its own timeout. */
+}
+
+static void tcp6_data(sock6_t *s, uint32_t seq, const uint8_t *data, size_t len) {
+    if (seq_cmp(seq, s->rcv_nxt) == 0) {
+        tcp6_rx_append(s, data, len);
+        s->rcv_nxt += (uint32_t)len;
+        tcp6_drain_ooo(s);
+    } else if (seq_cmp(seq, s->rcv_nxt) > 0) {
+        tcp6_ooo_store(s, seq, data, len);
+    } else {
+        /* Retransmission or overlap: accept only the unseen suffix. */
+        uint32_t skip = s->rcv_nxt - seq;
+        if (skip < len) {
+            tcp6_rx_append(s, data + skip, len - skip);
+            s->rcv_nxt += (uint32_t)(len - skip);
+            tcp6_drain_ooo(s);
+        }
+    }
+    tcp6_emit_at(s, s->snd_nxt, TCP6_ACK, NULL, 0);
+}
+
+static void tcp6_input(const net6_addr_t *src, const net6_addr_t *dst,
+                       const uint8_t *seg, size_t len) {
+    UNUSED(dst);
+    if (len < 20) return;
+    uint16_t sport = (uint16_t)((seg[0] << 8) | seg[1]);
+    uint16_t dport = (uint16_t)((seg[2] << 8) | seg[3]);
+    uint32_t seq = be32(seg + 4);
+    uint32_t ack = be32(seg + 8);
+    uint8_t off = (uint8_t)(seg[12] >> 4);
+    if (off < 5) return;
+    size_t hlen = (size_t)off * 4;
+    if (hlen > len) return;
+    uint8_t flags = seg[13];
+    if (l4_checksum(src->b, dst->b, 6, seg, len) != 0) return;
+    const uint8_t *data = seg + hlen;
+    size_t dlen = len - hlen;
+
+    sock6_t *s = NULL;
+    for (int i = 0; i < NET6_MAX_SOCKETS; i++) {
+        sock6_t *c = &socks[i];
+        if (!c->used || !c->proto) continue;
+        if (c->lport == dport && c->rport == sport &&
+            addr_equal(&c->peer, src) && c->tcp_state != TCP6_CLOSED) {
+            s = c;
+            break;
+        }
+    }
+
+    if (!s) {
+        if (!(flags & (TCP6_RST | TCP6_ACK))) {
+            /* Nothing owns the port: refuse, as a real stack does. */
+            uint32_t rst_ack = seq + (uint32_t)dlen +
+                               ((flags & TCP6_SYN) ? 1u : 0u) +
+                               ((flags & TCP6_FIN) ? 1u : 0u);
+            tcp6_rst(src, sport, dport, 0, rst_ack, true);
+        }
+        return;
+    }
+
+    if (flags & TCP6_RST) {
+        if (s->tcp_state == TCP6_SYN_SENT) s->refused = true;
+        s->reset = true;
+        s->tcp_state = TCP6_CLOSED;
+        return;
+    }
+
+    if (s->tcp_state == TCP6_SYN_SENT) {
+        if ((flags & (TCP6_SYN | TCP6_ACK)) == (TCP6_SYN | TCP6_ACK) &&
+            ack == s->snd_nxt) {
+            s->snd_una = ack;
+            s->rcv_nxt = seq + 1;
+            s->tcp_state = TCP6_ESTABLISHED;
+            tcp6_emit_at(s, s->snd_nxt, TCP6_ACK, NULL, 0);
+        }
+        return;
+    }
+
+    if (flags & TCP6_ACK) {
+        if (seq_cmp(ack, s->snd_una) > 0) s->snd_una = ack;
+    } else if (s->tcp_state == TCP6_ESTABLISHED) {
+        return;                      /* every established segment carries ACK */
+    }
+
+    if (dlen) tcp6_data(s, seq, data, dlen);
+
+    if ((flags & TCP6_FIN) && !s->fin_rcvd) {
+        uint32_t fin_seq = seq + (uint32_t)dlen;
+        if (fin_seq == s->rcv_nxt) {
+            s->rcv_nxt++;
+            s->fin_rcvd = true;
+            tcp6_emit_at(s, s->snd_nxt, TCP6_ACK, NULL, 0);
+            if (s->tcp_state == TCP6_FIN_WAIT || s->tcp_state == TCP6_LAST_ACK)
+                s->tcp_state = TCP6_CLOSED;
+            else
+                s->tcp_state = TCP6_CLOSE_WAIT;
+        }
+    }
+}
+
+int net6_tcp_socket(void) {
+    int id = net6_socket();
+    if (id < 0) return id;
+    socks[id].proto = 1;
+    socks[id].tcp_state = TCP6_CLOSED;
+    return id;
+}
+
+int net6_connect(int id, const net6_addr_t *dst, uint16_t port, uint32_t timeout_ms) {
+    sock6_t *s = tcp_sock(id);
+    if (!s || !dst || !port) return -EINVAL;
+    if (!s->lport && net6_bind(id, 0) < 0) return -EINVAL;
+    s->peer = *dst;
+    s->rport = port;
+    s->isn = (uint32_t)net_random();
+    s->snd_una = s->snd_nxt = s->isn;
+    s->rcv_nxt = 0;
+    s->tcp_state = TCP6_SYN_SENT;
+    s->retries = 0;
+    if (!tcp6_emit_at(s, s->isn, TCP6_SYN, NULL, 0)) return -ENETUNREACH;
+    s->snd_nxt = s->isn + 1;
+
+    uint64_t end = arch_ticks_ms() + (timeout_ms ? timeout_ms : 2000);
+    uint32_t wait = 150;
+    uint32_t next = arch_ticks_ms() + wait;
+    while (arch_ticks_ms() < end) {
+        net_poll();
+        if (s->tcp_state == TCP6_ESTABLISHED) return 0;
+        if (s->refused || s->reset) {
+            s->tcp_state = TCP6_CLOSED;
+            return -ECONNREFUSED;
+        }
+        if (seq_cmp(arch_ticks_ms(), next) >= 0) {
+            if (s->retries >= 4) break;
+            s->retries++;
+            tcp6_emit_at(s, s->isn, TCP6_SYN, NULL, 0);
+            wait = wait * 2 > 1000 ? 1000 : wait * 2;
+            next = arch_ticks_ms() + wait;
+        }
+        cpu_hlt();
+    }
+    s->tcp_state = TCP6_CLOSED;
+    return -ETIMEDOUT;
+}
+
+long net6_tcp_send(int id, const void *buf, size_t len) {
+    sock6_t *s = tcp_sock(id);
+    if (!s) return -ENOTCONN;
+    if (s->tcp_state != TCP6_ESTABLISHED) return s->reset ? -ECONNRESET : -ENOTCONN;
+    const uint8_t *p = buf;
+    size_t sent = 0;
+    while (sent < len) {
+        size_t n = len - sent;
+        if (n > TCP6_MSS) n = TCP6_MSS;
+        uint32_t seq = s->snd_nxt;
+        if (!tcp6_emit_at(s, seq, TCP6_PSH | TCP6_ACK, p + sent, n))
+            return sent ? (long)sent : -ENETUNREACH;
+        s->snd_nxt += (uint32_t)n;
+        s->retries = 0;
+        uint64_t end = arch_ticks_ms() + 1500;
+        uint32_t wait = 150;
+        uint32_t next = arch_ticks_ms() + wait;
+        bool acked = false;
+        while (arch_ticks_ms() < end) {
+            net_poll();
+            if (s->reset) return -ECONNRESET;
+            if (seq_cmp(s->snd_una, s->snd_nxt) >= 0) { acked = true; break; }
+            if (seq_cmp(arch_ticks_ms(), next) >= 0) {
+                if (s->retries >= 5) break;
+                s->retries++;
+                tcp6_emit_at(s, seq, TCP6_PSH | TCP6_ACK, p + sent, n);
+                wait = wait * 2 > 1000 ? 1000 : wait * 2;
+                next = arch_ticks_ms() + wait;
+            }
+            cpu_hlt();
+        }
+        if (!acked) return sent ? (long)sent : -ETIMEDOUT;
+        sent += n;
+    }
+    return (long)sent;
+}
+
+long net6_tcp_recv(int id, void *buf, size_t len, uint32_t timeout_ms) {
+    sock6_t *s = tcp_sock(id);
+    if (!s) return -ENOTCONN;
+    uint64_t end = arch_ticks_ms() + timeout_ms;
+    while (!s->rx_len && !s->eof && !s->reset && arch_ticks_ms() < end) {
+        net_poll();
+        cpu_hlt();
+    }
+    if (s->reset) return -ECONNRESET;
+    if (!s->rx_len) {
+        if (s->fin_rcvd) { s->eof = true; return 0; }
+        return -ETIMEDOUT;
+    }
+    size_t n = s->rx_len < len ? s->rx_len : len;
+    memcpy(buf, s->rx, n);
+    memmove(s->rx, s->rx + n, s->rx_len - n);
+    s->rx_len -= n;
+    return (long)n;
+}
+
+int net6_tcp_close(int id) {
+    sock6_t *s = tcp_sock(id);
+    if (!s) return -ENOTCONN;
+    if (s->tcp_state == TCP6_CLOSED) {
+        s->tcp_state = TCP6_CLOSED;
+        return 0;
+    }
+    if (!s->fin_sent) {
+        tcp6_emit_at(s, s->snd_nxt, TCP6_FIN | TCP6_ACK, NULL, 0);
+        s->snd_nxt++;
+        s->fin_sent = true;
+        if (s->tcp_state == TCP6_ESTABLISHED) s->tcp_state = TCP6_FIN_WAIT;
+        else s->tcp_state = TCP6_LAST_ACK;
+    }
+    s->retries = 0;
+    uint64_t end = arch_ticks_ms() + 1200;
+    uint32_t wait = 150;
+    uint32_t next = arch_ticks_ms() + wait;
+    while (arch_ticks_ms() < end) {
+        net_poll();
+        if (s->fin_rcvd) { s->tcp_state = TCP6_CLOSED; return 0; }
+        if (seq_cmp(arch_ticks_ms(), next) >= 0) {
+            if (s->retries >= 4) break;
+            s->retries++;
+            tcp6_emit_at(s, s->snd_nxt - 1, TCP6_FIN | TCP6_ACK, NULL, 0);
+            wait = wait * 2 > 1000 ? 1000 : wait * 2;
+            next = arch_ticks_ms() + wait;
+        }
+        cpu_hlt();
+    }
+    s->tcp_state = TCP6_CLOSED;
+    return -ETIMEDOUT;
+}
+
 static void udp6_input(const net6_addr_t *src, const net6_addr_t *dst,
                        const uint8_t *seg, size_t len) {
     if (len < 8) return;
@@ -686,6 +1089,7 @@ void net6_input(const uint8_t src_mac[6], const uint8_t *pkt, size_t len) {
     const uint8_t *payload = pkt + IP6_HDR;
     if (ip->next == 58) icmp6_input(src_mac, ip, payload, plen);
     else if (ip->next == 17) udp6_input(&src, &dst, payload, plen);
+    else if (ip->next == 6) tcp6_input(&src, &dst, payload, plen);
     input_depth--;
 }
 
@@ -940,6 +1344,8 @@ static bool test_bad_echo_mac(void) {
     return !test_peer_tx(frame, sizeof *eh + n, &peer);
 }
 
+static bool test_tcp_peer(const ip6_hdr_t *ip, const uint8_t *seg, size_t len);
+
 static bool test_peer_tx(const uint8_t *frame, size_t len, void *ctx) {
     net6_peer_t *p = ctx;
     if (!p || len < sizeof(eth6_hdr_t) + IP6_HDR) return false;
@@ -959,6 +1365,8 @@ static bool test_peer_tx(const uint8_t *frame, size_t len, void *ctx) {
     memcpy(dst.b, ip->dst, 16);
     if (!test_src_ok(&src)) return false;
     uint8_t out[NET_FRAME_MAX];
+
+    if (ip->next == 6) return test_tcp_peer(ip, payload, plen);
 
     if (ip->next == 58 && payload[0] == ICMP6_RS) {
         net6_addr_t all_routers;
@@ -1158,5 +1566,222 @@ bool net6_selftest(void) {
     return ok;
 }
 
-/* Implemented by the TCP-over-IPv6 work; wired into the suite first. */
-__attribute__((weak)) bool net6_tcp_selftest(void) { return false; }
+/* ------------------------------------------------------- TCP6 test peer */
+/* The peer is a scripted host on the synthetic link: it answers the real
+ * segments the stack emits and injects the segments each case needs.  It is
+ * not a second network stack, only enough TCP to prove the state machine. */
+typedef struct {
+    bool     listening;
+    uint16_t lport;
+    bool     have_cli, peer_fin;
+    net6_addr_t cli;
+    uint16_t cport;
+    uint32_t isn, snd_nxt, rcv_nxt;
+    int      drop_data, dropped, reset_after, data_segments;
+    uint8_t  data[NET6_PAYLOAD];
+    size_t   data_len;
+} tcp_peer_t;
+
+static tcp_peer_t tp;
+
+static bool tcp_peer_at(const net6_addr_t *src, uint16_t sport,
+                        const net6_addr_t *dst, uint16_t dport,
+                        uint32_t seq, uint32_t ack, uint8_t flags,
+                        const void *data, size_t len, const uint8_t mac[6]) {
+    if (len > TCP6_MSS) return false;
+    uint8_t seg[20 + TCP6_MSS];
+    memset(seg, 0, 20);
+    seg[0] = (uint8_t)(sport >> 8);
+    seg[1] = (uint8_t)sport;
+    seg[2] = (uint8_t)(dport >> 8);
+    seg[3] = (uint8_t)dport;
+    put32(seg + 4, seq);
+    put32(seg + 8, ack);
+    seg[12] = (uint8_t)(5u << 4);
+    seg[13] = flags;
+    seg[14] = 0x10;                       /* an 8 KiB window is enough here */
+    if (len && data) memcpy(seg + 20, data, len);
+    uint16_t c = l4_checksum(src->b, dst->b, 6, seg, 20 + len);
+    seg[16] = (uint8_t)(c >> 8);
+    seg[17] = (uint8_t)c;
+    uint8_t pkt[NET_FRAME_MAX];
+    size_t n = test_ip6(pkt, sizeof pkt, src, dst, 6, seg, 20 + len);
+    if (!n) return false;
+    return test_deliver(pkt, n, mac);
+}
+
+static bool tcp_peer_emit(uint32_t seq, uint8_t flags, const void *data, size_t len) {
+    if (!tp.have_cli) return false;
+    return tcp_peer_at(&peer.linklocal, tp.lport, &tp.cli, tp.cport,
+                       seq, tp.rcv_nxt, flags, data, len, peer.mac);
+}
+
+static bool tcp_peer_send_at(uint32_t seq, const void *data, size_t len) {
+    return tcp_peer_emit(seq, TCP6_ACK | TCP6_PSH, data, len);
+}
+
+static bool tcp_peer_send(const void *data, size_t len) {
+    if (!tcp_peer_send_at(tp.snd_nxt, data, len)) return false;
+    tp.snd_nxt += (uint32_t)len;
+    return true;
+}
+
+static void tcp_peer_reset(uint16_t port) {
+    memset(&tp, 0, sizeof tp);
+    tp.listening = true;
+    tp.lport = port;
+}
+
+static bool test_tcp_peer(const ip6_hdr_t *ip, const uint8_t *seg, size_t len) {
+    if (len < 20) return true;
+    uint16_t sport = (uint16_t)((seg[0] << 8) | seg[1]);
+    uint16_t dport = (uint16_t)((seg[2] << 8) | seg[3]);
+    uint32_t seq = be32(seg + 4);
+    uint32_t ack = be32(seg + 8);
+    uint8_t off = (uint8_t)(seg[12] >> 4);
+    if (off < 5) return false;
+    size_t hlen = (size_t)off * 4;
+    if (hlen > len) return false;
+    uint8_t flags = seg[13];
+    const uint8_t *data = seg + hlen;
+    size_t dlen = len - hlen;
+    net6_addr_t src;
+    memcpy(src.b, ip->src, 16);
+
+    if (!tp.listening) return true;
+    if (dport != tp.lport) {
+        if (!(flags & TCP6_RST)) {
+            /* No service on that port: refuse the handshake. */
+            tcp_peer_at(&peer.linklocal, dport, &src, sport, ack, seq + 1,
+                        TCP6_RST | TCP6_ACK, NULL, 0, peer.mac);
+        }
+        return true;
+    }
+    if (!tp.have_cli) {
+        tp.cli = src;
+        tp.cport = sport;
+        tp.have_cli = true;
+    }
+    if (flags & TCP6_RST) return true;
+    if (flags & TCP6_SYN) {
+        tp.isn = 0x12340000u;
+        tp.rcv_nxt = seq + 1;
+        tp.snd_nxt = tp.isn + 1;
+        return tcp_peer_emit(tp.isn, TCP6_SYN | TCP6_ACK, NULL, 0);
+    }
+    if (dlen) {
+        if (tp.drop_data > 0) {
+            tp.drop_data--;
+            tp.dropped++;
+            return true;              /* simulate a lost segment */
+        }
+        if (seq == tp.rcv_nxt) {
+            if (dlen > sizeof tp.data) return false;
+            memcpy(tp.data, data, dlen);
+            tp.data_len = dlen;
+            tp.rcv_nxt += (uint32_t)dlen;
+            tp.data_segments++;
+        }
+        if (tp.reset_after > 0 && tp.data_segments >= tp.reset_after) {
+            tp.reset_after = 0;
+            return tcp_peer_emit(tp.snd_nxt, TCP6_RST | TCP6_ACK, NULL, 0);
+        }
+        if (!tcp_peer_emit(tp.snd_nxt, TCP6_ACK, NULL, 0)) return false;
+    }
+    if (flags & TCP6_FIN) {
+        tp.rcv_nxt = seq + (uint32_t)dlen + 1;
+        tcp_peer_emit(tp.snd_nxt, TCP6_ACK, NULL, 0);
+        tcp_peer_emit(tp.snd_nxt, TCP6_FIN | TCP6_ACK, NULL, 0);
+        tp.snd_nxt++;
+        tp.peer_fin = true;
+    }
+    return true;
+}
+
+bool net6_tcp_selftest(void) {
+    net6_init();
+    test_peer_init();
+    test_wire = true;
+    test_tx = test_peer_tx;
+    test_tx_ctx = &peer;
+    /* Prime ND so every segment reaches the scripted peer directly; the ND
+     * path itself is covered by the IPv6 self-test above. */
+    cache_nd(&peer.linklocal, peer.mac);
+
+    bool ok = true;
+    char buf[64];
+
+    /* 1. Handshake, client data, in-order peer data, duplicate and
+     *    out-of-order delivery. */
+    tcp_peer_reset(9000);
+    int fd = net6_tcp_socket();
+    if (fd < 0) {
+        ok = false;
+    } else {
+        if (net6_connect(fd, &peer.linklocal, 9000, 1500) != 0) {
+            ok = false;
+        } else {
+            if (net6_tcp_send(fd, "ping", 4) != 4) ok = false;
+            if (tp.data_len != 4 || memcmp(tp.data, "ping", 4)) ok = false;
+
+            if (!tcp_peer_send("pong", 4)) ok = false;
+            long n = net6_tcp_recv(fd, buf, sizeof buf, 600);
+            if (n != 4 || memcmp(buf, "pong", 4)) ok = false;
+
+            uint32_t base = tp.snd_nxt;
+            tcp_peer_send_at(base + 4, "BBB", 3);   /* gap first */
+            tcp_peer_send_at(base, "AAAA", 4);      /* fills it */
+            tp.snd_nxt = base + 7;
+            n = net6_tcp_recv(fd, buf, sizeof buf, 600);
+            if (n != 7 || memcmp(buf, "AAAABBB", 7)) ok = false;
+
+            /* Replaying an old segment must not duplicate delivered data. */
+            tcp_peer_send_at(base, "AAAABBB", 7);
+            n = net6_tcp_recv(fd, buf, sizeof buf, 250);
+            if (n != -ETIMEDOUT) ok = false;
+
+            /* A dropped segment is retransmitted and then acknowledged. */
+            tp.drop_data = 1;
+            if (net6_tcp_send(fd, "retry", 5) != 5) ok = false;
+            if (tp.dropped != 1 || tp.data_segments < 2) ok = false;
+            if (tp.data_len != 5 || memcmp(tp.data, "retry", 5)) ok = false;
+
+            if (net6_tcp_close(fd) != 0) ok = false;
+            if (!tp.peer_fin) ok = false;
+        }
+        net6_close(fd);
+    }
+
+    /* 2. A connect to a closed port is refused with RST. */
+    tcp_peer_reset(9000);
+    int fd2 = net6_tcp_socket();
+    if (fd2 < 0) {
+        ok = false;
+    } else {
+        if (net6_connect(fd2, &peer.linklocal, 9001, 800) != -ECONNREFUSED)
+            ok = false;
+        net6_close(fd2);
+    }
+
+    /* 3. A reset in the middle of a stream surfaces as ECONNRESET. */
+    tcp_peer_reset(9000);
+    int fd3 = net6_tcp_socket();
+    if (fd3 < 0) {
+        ok = false;
+    } else {
+        if (net6_connect(fd3, &peer.linklocal, 9000, 1500) != 0) ok = false;
+        else {
+            if (net6_tcp_send(fd3, "a", 1) != 1) ok = false;
+            tp.reset_after = 1;
+            if (net6_tcp_send(fd3, "b", 1) != -ECONNRESET) ok = false;
+            if (net6_tcp_recv(fd3, buf, sizeof buf, 250) != -ECONNRESET) ok = false;
+        }
+        net6_close(fd3);
+    }
+
+    test_wire = false;
+    test_tx = NULL;
+    test_tx_ctx = NULL;
+    net6_init();
+    return ok;
+}
