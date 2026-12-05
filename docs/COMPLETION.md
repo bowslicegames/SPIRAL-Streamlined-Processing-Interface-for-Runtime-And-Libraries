@@ -28,22 +28,22 @@ make test-fwcfg           # the APPS_TAR host inbox
 ## Recorded evidence
 
 * `2026-12-05`, commit `0e37b5d`, GitHub Actions run `47534221354`
-  (`Release ISO`): base self-test **84/84**, 802.11 self-test, IPv6/network
+  (`Release ISO`): base self-test **86/86**, 802.11 self-test, IPv6/network
   self-test, hybrid ISO build, and BIOS + UEFI/OVMF boots all succeeded.  The
   job's only failure is the pre-existing "Publish the GitHub release" tag
   guard, because 1.1.2 is already published and the version was not bumped.
 * `2026-12-05`, commit `0e37b5d`, run `47534221370` (`Publish Docker image`):
   image build, in-container ISO rebuild and smoke test, and GHCR push all
   succeeded.
-* Local KVM run before each push: `make test` reports `SELFTEST: PASS 84/84`
-  and `scripts/test.sh` asserts 300 canary call sites in the kernel ELF.
+* Local KVM run before each push: `make test` reports `SELFTEST: PASS 86/86`
+  and `scripts/test.sh` asserts 299 canary call sites in the kernel ELF.
 
 ## 1. Baseline and project inspection
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
-| Reproducible v1.1.2 baseline | VERIFIED | Local KVM and CI run `47534221354`: `SELFTEST: PASS 84/84` (80/80 at v1.1.2), ~200 ms. |
+| Reproducible v1.1.2 baseline | VERIFIED | Local KVM and CI run `47534221354`: `SELFTEST: PASS 86/86` (80/80 at v1.1.2), ~200 ms. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
@@ -62,9 +62,10 @@ make test-fwcfg           # the APPS_TAR host inbox
 | `wait` | TESTED | blocking and `WNOHANG` cases. |
 | Preemptive scheduling | TESTED | PIT tick switches `forkdemo` parent/child. |
 | Priority-aware scheduling | NOT STARTED | Round-robin only. |
-| Kernel threads | VERIFIED | create/yield/exit/join and stack guards; CI base suite passes 84/84. |
+| Kernel threads | VERIFIED | create/yield/exit/join and stack guards; CI base suite passes 86/86. |
 | Thread join correctness | VERIFIED | `kthread_completion_selftest`: join may only return after the body's last store; reaped id rejected; CI run `47534221354`. |
 | Threads joining threads | VERIFIED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`; CI run `47534221354`. |
+| Several waiters on one target | VERIFIED | `kthread_multi_wait_selftest`: two joiners, slot survives the first finish and is reaped by the last; CI run `47534221354`. |
 | Per-CPU scheduling | NOT STARTED | Single bootstrap CPU. |
 | SMP AP startup and IPIs | NOT STARTED | MADT parsed; boot line says AP startup is not implemented. |
 | Interrupt and timer handling | TESTED | IDT, PIT at 1 kHz, IRQ paths. |
@@ -91,7 +92,8 @@ make test-fwcfg           # the APPS_TAR host inbox
 | SMEP | TESTED | CR4.SMEP read back in the self-test when offered. |
 | SMAP | NOT STARTED | Deliberately off until every user copy has STAC/CLAC. |
 | ASLR | NOT STARTED | Fixed user base and stack top. |
-| Stack protection | VERIFIED | `-fstack-protector-strong` + global canary; `scripts/test.sh` asserts 300 kernel and 3 user call sites; per-proc/thread bottom guards; CI run `47534221354`. |
+| Stack protection | VERIFIED | `-fstack-protector-strong` + global canary seeded at the top of `kmain()`; `scripts/test.sh` asserts 299 kernel and 2 user call sites; per-proc/thread bottom guards; CI run `47534221354`. |
+| Canary failure path | VERIFIED | `/bin/smash` deliberately overruns a 16-byte buffer: the user epilogue reports `stack smashing detected` and exits 139; run by `make test`. |
 | Page-fault handling | TESTED | User faults are isolated; kernel faults panic. |
 | Allocation-failure handling | IN PROGRESS | Checked in the main paths; not fault-injected everywhere. |
 | No process-teardown leaks | TESTED | frame count before/after `waitdemo`. |

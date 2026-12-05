@@ -60,11 +60,14 @@ already in the baseline.
 10. **Kernel stack protection — done.** Kernel and user code are built with
     `-fstack-protector-strong` and a global canary
     (`-mstack-protector-guard=global`), because Spiral has no TLS block in
-    kernel mode: `kernel/stackprotect.c` seeds `__stack_chk_guard` from the
-    CPU generator, `__stack_chk_fail()` panics with the serial console
+    kernel mode: `kernel/stackprotect.c` seeds `__stack_chk_guard` at the top
+    of `kmain()` (the CPUID flags are not available yet, so early boot uses the
+    TSC-mixed fallback), `__stack_chk_fail()` panics with the serial console
     message, and user binaries seed their own guard through `getrandom` and
     exit 139 on a smash. `objdump` shows 299 protected call sites in the
-    kernel ELF. In addition, every `proc_t` and every kernel thread carries a
+    kernel ELF; `scripts/test.sh` fails the build if that instrumentation, or
+    `__stack_chk_guard` itself, disappears. The deliberate `/bin/smash` test
+    proves the user failure path end to end. In addition, every `proc_t` and every kernel thread carries a
     guard word at the bottom of its 16 KiB stack, checked on activation, exit
     and reap, so a frame larger than the compiler canary covers is caught.
     Covered by `stack protection: kernel canary` and `process stacks: bottom
@@ -163,15 +166,17 @@ already in the baseline.
     (`kernel/wifi.c`). It is a PCI test transport, not a hardware Wi-Fi
     driver: there is no 802.11 hardware, WPA2 handshake or IP-over-WiFi path.
 31. **Kernel threads and blocking services — done.** Cooperative kernel
-    threads with their own 16 KiB stacks (`kernel/kthread.c`), used by
-    blocking network operations; a blocking connect does not service inbound
-    HTTP (`net_connecting`). A join waits for the target body to finish and
+    threads with their own 16 KiB stacks (`kernel/kthread.c`), used by the
+    shell's `kthread` command and the self-test; blocking network connects use
+    the `net_connecting` flag rather than a thread, so a blocking connect does
+    not service inbound HTTP. A join waits for the target body to finish and
     then reaps the slot, so sequential create/join cycles do not exhaust
     `KTHREAD_MAX` (the self-test does 3× the table). Threads may join other
     threads: the joiner blocks in the `KTHREAD_BLOCKED` state, the target's
     exit wakes every waiter, the slot is reaped only after the last waiter
     has the result, and self-join returns `EDEADLK`. Covered by `kernel
-    threads: join ordering` and `kernel threads: wait queue`.
+    threads: join ordering`, `kernel threads: wait queue` and `kernel threads:
+    two waiters` (one target, two joiners, slot survives the first finish).
 
 32. **USB HID input over xHCI — done.** PCI discovery, controller reset,
     command/event rings, slot addressing, control transfers, boot-protocol

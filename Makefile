@@ -68,7 +68,7 @@ STATIC_SRC := $(sort $(shell find initrd -type f))
 STATIC_DST := $(patsubst initrd/%,$(ROOT)/%,$(STATIC_SRC))
 USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bin/wx $(ROOT)/bin/forkdemo $(ROOT)/bin/tls \
 	$(ROOT)/bin/forkfd $(ROOT)/bin/fpu $(ROOT)/bin/waitdemo $(ROOT)/bin/socktest $(ROOT)/bin/fsio \
-	$(ROOT)/bin/yielddemo \
+	$(ROOT)/bin/yielddemo $(ROOT)/bin/smash \
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 

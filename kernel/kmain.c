@@ -35,7 +35,15 @@ static void banner(void) {
             SPIRAL_NAME, SPIRAL_VERSION, SPIRAL_ARCH);
 }
 
+/* kmain never returns, and its prologue runs before the guard exists; keep its
+ * frame out of the canary scheme so the entry frame cannot compare a stale
+ * zero against the seeded guard. */
+__attribute__((no_stack_protector))
 void kmain(uint32_t magic, uint32_t mbi) {
+    /* Seed before the first protected frame.  CPUID feature flags are set by
+     * arch_init(), so early boot mixes the TSC through arch_random_u64(); the
+     * guard is supervisor-only and never exposed to user mode. */
+    stackprotect_init();
     bootinfo_init(magic, mbi);
     serial_init();
     console_init();
@@ -45,7 +53,6 @@ void kmain(uint32_t magic, uint32_t mbi) {
         kprintf("\033[1;33m[warn]\033[0m unrecognised boot magic %08x\n", magic);
 
     arch_init();
-    stackprotect_init();
     mm_init();
     /* The bootstrap map is RWX; the kernel enforces its own W^X before any
      * driver allocates memory or maps a device. */

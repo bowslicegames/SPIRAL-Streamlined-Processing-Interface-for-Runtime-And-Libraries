@@ -7,10 +7,12 @@
  * no hidden segment state, and it works on the bootstrap CPU and (later) on
  * application processors without a per-CPU offset.
  *
- * The guard is seeded from the architecture generator (RDSEED/RDRAND mixed
- * through SplitMix64, with a TSC fallback the boot line reports).  Its low
- * byte is zero, as in glibc, so a string copy that stops at NUL cannot
- * reproduce it byte for byte.
+ * The guard is seeded at the top of kmain(), before the first protected
+ * frame.  CPUID feature flags are not available until arch_init(), so early
+ * boot uses arch_random_u64()'s TSC-mixed fallback; the guard lives in
+ * supervisor-only .bss and is never exposed to user mode.  Its low byte is
+ * zero, as in glibc, so a string copy that stops at NUL cannot reproduce it
+ * byte for byte.
  */
 #include "kernel.h"
 
@@ -21,6 +23,9 @@ bool stackprotect_ready(void) { return canary_ready; }
 
 uintptr_t stackprotect_guard(void) { return __stack_chk_guard; }
 
+/* The prologue of this function runs before the guard it installs, so its own
+ * frame must not compare a zero canary against the new value on return. */
+__attribute__((no_stack_protector))
 void stackprotect_init(void) {
     uint64_t g = arch_random_u64();
     g &= ~(uint64_t)0xFF;

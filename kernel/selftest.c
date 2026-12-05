@@ -340,6 +340,10 @@ int selftest_run(bool verbose) {
     st = capture("run /bin/fault", out, sizeof out);
     check(st == 139, "fault isolation", "SIGSEGV caught, shell survives");
 
+    st = capture("run /bin/smash", out, sizeof out);
+    check(st == 139 && has(out, "stack smashing detected"),
+          "user stack canary", "overflow exits 139 and reports the smash");
+
     st = capture("run /bin/kaccess", out, sizeof out);
     check(st == 139 && !has(out, "READ SUCCEEDED"),
           "kernel memory is supervisor-only", "ring 3 read of 0x01000000 faults");
@@ -396,7 +400,7 @@ int selftest_run(bool verbose) {
 
     check(stackprotect_ready() && stackprotect_guard() != 0,
           "stack protection: kernel canary",
-          "global guard seeded from the CPU generator");
+          "global guard seeded before arch_init (TSC-mixed)");
     check(kthread_selftest(), "kernel threads", "two stacks yield, run and join");
     check(kthread_reuse_selftest(), "kernel threads: slot reuse",
           "3x KTHREAD_MAX sequential create/join");
@@ -404,6 +408,8 @@ int selftest_run(bool verbose) {
           "join waits for the body; a reaped id is rejected");
     check(kthread_wait_selftest(), "kernel threads: wait queue",
           "a thread blocks on a READY target, wakes on exit, self-join fails");
+    check(kthread_multi_wait_selftest(), "kernel threads: two waiters",
+          "one target, both joins succeed, slot lives until the last waiter");
     check(proc_stack_guard_checks() > 0, "process stacks: bottom guards",
           "checked on activation, exit and reap");
 

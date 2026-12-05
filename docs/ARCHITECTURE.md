@@ -270,7 +270,7 @@ and line editing with completion. 55 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 84 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 86 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
@@ -297,7 +297,7 @@ builder, the CSS parser/cascade, page layout (block/inline/flex/grid/table,
 images, forms, reflow), URL parsing/resolution, image decoders, browser tabs,
 find, zoom and coding, window-resize geometry, and a final heap consistency
 check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs spiral-vm with
-its test-exit port and `--usb-keys`, and checks for `SELFTEST: PASS 84/84`.
+its test-exit port and `--usb-keys`, and checks for `SELFTEST: PASS 86/86`.
 
 ## 10. Display, input and restartable sections
 

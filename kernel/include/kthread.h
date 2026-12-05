@@ -36,6 +36,7 @@ bool kthread_selftest(void);
 bool kthread_reuse_selftest(void);
 bool kthread_completion_selftest(void);
 bool kthread_wait_selftest(void);
+bool kthread_multi_wait_selftest(void);
 uint64_t kthread_stack_guard_checks(void);
 
 /* Called by the assembly entry stub. */

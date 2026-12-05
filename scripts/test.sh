@@ -29,8 +29,8 @@ if ! grep -q ' __stack_chk_guard$' <<<"$kernel_syms" ||
     echo "FAIL: __stack_chk_guard missing from the kernel or user binary" >&2
     exit 1
 fi
-kernel_canaries=$(objdump -d "$BUILD_DIR/kernel64.elf" | grep -c '<__stack_chk_fail>' || true)
-user_canaries=$(objdump -d "$BUILD_DIR/root/bin/hello" | grep -c '<__stack_chk_fail>' || true)
+kernel_canaries=$(objdump -d "$BUILD_DIR/kernel64.elf" | grep -c 'call.*<__stack_chk_fail>' || true)
+user_canaries=$(objdump -d "$BUILD_DIR/root/bin/hello" | grep -c 'call.*<__stack_chk_fail>' || true)
 if [ "$kernel_canaries" -lt 50 ] || [ "$user_canaries" -lt 1 ]; then
     echo "FAIL: stack-canary call sites missing (kernel=$kernel_canaries user=$user_canaries)" >&2
     exit 1
