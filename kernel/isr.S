@@ -78,6 +78,9 @@ ISR_NOERR 47
 /* int 0x80 syscall gate */
 ISR_NOERR 128
 
+/* inter-processor interrupt */
+ISR_NOERR 240
+
 isr_common:
     cld
     pushq %rax
@@ -186,6 +189,7 @@ isr_stub_table:
     .quad isr_32, isr_33, isr_34, isr_35, isr_36, isr_37, isr_38, isr_39
     .quad isr_40, isr_41, isr_42, isr_43, isr_44, isr_45, isr_46, isr_47
     .quad isr_128
+    .quad isr_240
 
 /* Everything below is code again.  Without this the ring-3 entry, resume,
  * syscall and kernel-thread stubs were assembled into .rodata, which only
@@ -292,3 +296,81 @@ syscall_entry_r10:
     .skip 8
 
 .section .note.GNU-stack,"",@progbits
+
+/* ------------------------------------------------------------ AP startup */
+/* Real-mode entry copied to 0x8000 by smp_boot().  The SIPI vector selects
+ * 0x8000 and the AP starts with CS base 0x8000, IP 0.  Absolute operands are
+ * fixed low-memory addresses; the two far jumps are patched after the copy,
+ * because the blob is linked at its kernel address but runs at 0x8000. */
+.section .text.smp_tramp,"ax"
+.code16
+.global smp_tramp_start
+smp_tramp_start:
+    cli
+    xorw %ax, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    .byte 0x0f, 0x01, 0x16           /* lgdt [0x8F80], 16-bit disp */
+    .word 0x8F80
+    movl %cr0, %eax
+    orl  $0x00000001, %eax           /* PE */
+    movl %eax, %cr0
+    .byte 0x66, 0xEA                 /* ljmp $0x08, pm32 */
+.global smp_patch_pm32
+smp_patch_pm32:
+    .long 0
+    .word 0x08
+
+.code32
+.global smp_pm32
+smp_pm32:
+    movl $0x7000, %esp               /* low-memory stack until paging is on */
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    movw %ax, %ss
+    movl %cr4, %eax
+    orl  $0x00000020, %eax           /* PAE */
+    movl %eax, %cr4
+    movl 0x00008F00, %eax            /* kernel PML4 */
+    movl %eax, %cr3
+    movl $0xC0000080, %ecx
+    rdmsr
+    xorl %edx, %edx
+    orl  $0x00000100, %eax           /* LME */
+    wrmsr
+    movl %cr0, %eax
+    orl  $0x80000000, %eax           /* PG: long mode active */
+    movl %eax, %cr0
+    movl 0x00008F08, %esp            /* this CPU's kernel stack */
+    movl 0x00008F10, %edi            /* CPU index */
+    movl 0x00008F18, %ebx            /* C entry */
+    .byte 0xEA                       /* ljmp $0x18, lm64 */
+.global smp_patch_lm64
+smp_patch_lm64:
+    .long 0
+    .word 0x18
+
+.code64
+.global smp_lm64
+smp_lm64:
+    movl $0xC0000080, %ecx
+    rdmsr
+    orl  $0x00000800, %eax           /* NXE now that long mode is active */
+    wrmsr
+    movw $0x20, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    movw %ax, %ss
+    movl %ebx, %eax
+    call *%rax
+1:  cli
+    hlt
+    jmp 1b
+.global smp_tramp_end
+smp_tramp_end:

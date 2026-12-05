@@ -170,6 +170,7 @@ void arch_init(void);
 void arch_halt_forever(void) __attribute__((noreturn));
 void gdt_init(void);
 void idt_init(void);
+void arch_load_idt(void);
 void pic_init(void);
 void pic_eoi(int irq);
 void pic_set_mask(int irq, bool masked);

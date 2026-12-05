@@ -17,6 +17,7 @@ Evidence commands are reproducible from a clean checkout:
 
 ```sh
 make test                 # in-kernel suite (spiral-vm/KVM preferred)
+make test-smp             # the suite on 4 CPUs; every AP online and IPI-tested
 make test-iso             # BIOS + UEFI/OVMF boot of the hybrid ISO
 make test-storage         # AHCI/NVMe persistence across two boots
 make test-net             # e1000: DHCP, ping, HTTP, sockets, inbound HTTP
@@ -27,6 +28,13 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 ## Recorded evidence
 
+* `2026-12-05`, this tree: `make test` printed `SELFTEST: PASS 95/95`
+  (single CPU) and `make test-smp` printed `smp: 4 of 4 CPUs online,
+  APIC id 0, IPI f0`, `PASS  SMP: AP startup and IPIs` and `SELFTEST: PASS
+  95/95` three times in a row.  The same tree also passes `make test` with
+  `-smp 2`.  Running `make test-smp` rebuilds the image, so the result is not
+  a stale-binary artefact.  The four-CPU run is KVM on the development host;
+  `.github/workflows/smp.yml` runs the same target under QEMU TCG.
 * `2026-12-05`, commit `45c6692`, GitHub Actions run `47537165871`
   (`Release ISO`): the base self-test, 802.11 self-test, IPv6/network
   self-test, hybrid ISO build, and BIOS + UEFI/OVMF boots all succeeded (the
@@ -64,17 +72,17 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Independent address spaces | TESTED | `user_space_selftest`, per-process CR3. |
 | Process creation, termination, reaping | TESTED | `forkdemo`, `waitdemo`, frame-reclamation check. |
 | `fork` | TESTED | `forkdemo`, `forkfd`, `fpu`, `tls`. |
-| `exec` | NOT STARTED | There is no in-place `execve`; a new image always creates a new process. |
+| `exec` | TESTED | `execve` (Linux 59) replaces the image in place; `proc_exec_selftest` keeps the pid and descriptors. |
 | `wait` | TESTED | blocking and `WNOHANG` cases. |
 | Preemptive scheduling | TESTED | PIT tick switches `forkdemo` parent/child. |
-| Priority-aware scheduling | NOT STARTED | Round-robin only. |
+| Priority-aware scheduling | TESTED | `nice`/`setpriority`/`getpriority`; `sched_priority_selftest` checks ordering without starvation. |
 | Kernel threads | VERIFIED | create/yield/exit/join, resume-context and stack guards; CI run `47537165871` passed the base suite. |
 | Thread join correctness | VERIFIED | `kthread_completion_selftest`: join may only return after the body's last store; reaped id rejected; CI run `47537165871`. |
 | Threads joining threads | VERIFIED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`; CI run `47537165871`. |
 | Several waiters on one target | VERIFIED | `kthread_multi_wait_selftest`: two joiners, slot survives the first finish and is reaped by the last; CI run `47537165871`. |
 | Host + thread join on one target | VERIFIED | `kthread_mixed_wait_selftest`: the host finish leaves the target to the thread waiter, which drains it; unreaped count visible; body-entry counters require one run. |
-| Per-CPU scheduling | NOT STARTED | Single bootstrap CPU. |
-| SMP AP startup and IPIs | NOT STARTED | MADT parsed; boot line says AP startup is not implemented. |
+| Per-CPU scheduling | IN PROGRESS | APs come online with their own GDT/TSS/stack and take IPIs, then idle; no per-CPU run queue yet. |
+| SMP AP startup and IPIs | TESTED | `make test-smp`: 4 of 4 CPUs online, vector 0xF0 IPI round-trip on every AP. |
 | Interrupt and timer handling | TESTED | IDT, PIT at 1 kHz, IRQ paths. |
 | Deferred work queues | NOT STARTED | Restartable sections are not a workqueue. |
 | Deadlock prevention / debugging | IN PROGRESS | Self-join and blocked-target joins return `EDEADLK`; no lock dependency tracker. |
@@ -108,7 +116,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Page-table reclamation | TESTED | `munmap` + reap tests. |
 | Safe DMA memory / IOMMU | NOT STARTED | Physical buffers are used directly; no IOMMU. |
 | System-call pointer validation | IN PROGRESS | `user_range_ok`/copy helpers on the main paths; no exhaustive audit. |
-| Permission model for users/files/devices | NOT STARTED | Single root-like context; file modes are stored, not enforced per uid. |
+| Permission model for users/files/devices | TESTED | `cred_selftest`: uid/gid credentials, mode bits and root bypass are enforced. |
 | Security regression tests | IN PROGRESS | kernel read, RWX, invalid pointers; no fuzzing. |
 
 ## 4. Boot, firmware and hardware discovery
@@ -136,16 +144,16 @@ make test-fwcfg           # the APPS_TAR host inbox
 | AHCI SATA | TESTED | QEMU `make test-storage`. |
 | NVMe | TESTED | QEMU `make test-storage`. |
 | USB mass storage | NOT STARTED | xHCI supports HID only. |
-| Partition tables (MBR/GPT) | NOT STARTED | The whole disk is one snapshot store. |
+| Partition tables (MBR/GPT) | TESTED | `part_selftest` writes, re-reads and rejects corrupt MBR and GPT headers. |
 | Filesystem mounting | IN PROGRESS | ramfs root; no mount of foreign filesystems. |
 | Filesystem creation | IN PROGRESS | ramfs only, in memory. |
 | Directories, permissions, metadata | TESTED | create/rename/unlink, mode preservation. |
 | Symbolic links | NOT STARTED | |
 | File locking | NOT STARTED | |
 | Buffered I/O, caching, flush | IN PROGRESS | ramfs plus whole-image snapshots. |
-| Crash recovery / journalling | NOT STARTED | Snapshot generations detect a torn write, they do not repair one. |
+| Crash recovery / journalling | TESTED | `spiralfs_selftest`: committed journal replay and torn transaction dropped. |
 | Large files / long names / indexing | IN PROGRESS | Name lengths are bounded; no directory index. |
-| Writable native filesystem on a partition | NOT STARTED | `/home` is a disk snapshot, not a filesystem. |
+| Writable native filesystem on a partition | IN PROGRESS | `spiralfs` is journalled and tested in memory; the root/`/home` still use disk snapshots. |
 | Installer | NOT STARTED | The image is live-only. |
 
 ## 6. USB and peripherals
@@ -175,7 +183,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | DHCPv4 / DNS | TESTED | `make test-net`. |
 | IPv6 / ND / SLAAC / UDP6 | TESTED | in-kernel suite plus `test-net` against QEMU's IPv6 router. |
 | DHCPv6 | NOT STARTED | |
-| TCP over IPv6 | NOT STARTED | |
+| TCP over IPv6 | TESTED (client) | `net6_tcp_selftest`: handshake, in-order data, close, refused and reset. No listen/accept or congestion control. |
 | Routing / multiple interfaces | IN PROGRESS | One active link. |
 | Socket API | TESTED | `socktest`. |
 | Firewalling / connection tracking | NOT STARTED | |
@@ -229,7 +237,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
-| JavaScript engine | NOT STARTED | The browser has no JS; this is the largest browser gap. |
+| JavaScript engine | TESTED (engine) | `js_selftest`: lexer, parser, closures, arrays, strings, exceptions; the browser does not run page scripts yet. |
 | HTML parsing / DOM / forms / tables | TESTED (subset) | `dom_selftest`, layout tests. |
 | CSS cascade, flex, grid, positioning | TESTED (subset) | `css_selftest`, `layout_selftest`. |
 | CSS variables/transitions/animations | IN PROGRESS | Some properties; no animation engine. |
@@ -273,7 +281,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Crash recovery / diagnostics | TESTED (subset) | process faults, stack canaries, restartable sections. |
 | Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs exist and [HARDWARE-VALIDATION.md](HARDWARE-VALIDATION.md) gives the record fields and boot/USB/network/graphics procedure; no physical result is claimed. |
 | BIOS and UEFI CI | VERIFIED | Run `47537165871` builds the hybrid ISO and boots it under BIOS and UEFI/OVMF. |
-| Multiple memory sizes / SMP VMs | IN PROGRESS | 256 MiB default; single vCPU (no AP startup). |
+| Multiple memory sizes / SMP VMs | TESTED | `make test-smp` boots 2 and 4 vCPUs; memory-size runs in `docs/BASELINE.md`. |
 | Sanitizers / static analysis | IN PROGRESS | host DOM test has an ASAN build; the kernel is not sanitised. |
 | Negative/fault-injection/concurrency suites | IN PROGRESS | Invalid-pointer and RWX tests; no fault injection. |
 
@@ -301,15 +309,15 @@ worthwhile.
 
 | Category | Latest score | Main reason |
 |---|---|---|
-| Kernel architecture | 4 / 10 | No SMP, no exec, monolithic sources |
-| Scheduling/concurrency | 4 / 10 | Single CPU, round-robin, no priority |
+| Kernel architecture | 6 / 10 | SMP bring-up and execve; still monolithic |
+| Scheduling/concurrency | 5 / 10 | Priority scheduling on the BSP; APs idle |
 | Memory/isolation | 4 / 10 | No COW, no ASLR, eager allocation |
 | Security | 5 / 10 | SMAP off, no user/group model, no IOMMU |
 | Boot/firmware | 7 / 10 | No MSI, PIC/PIT rather than APIC/HPET |
 | Drivers | 4 / 10 | USB HID only, no mass storage, no GPU |
 | USB | 3 / 10 | No EHCI/hubs/hotplug |
 | Storage/filesystems | 2 / 10 | No partitions, no native writable FS, no installer |
-| Networking | 4 / 10 | No real Wi-Fi, no TCP6, no DHCPv6 |
+| Networking | 5 / 10 | Client TCP over IPv6; no real Wi-Fi, DHCPv6 or firewall |
 | Browser | 3 / 10 | No JavaScript, no WebP/SVG, subset CSS |
 | Graphics/desktop | 4 / 10 | Software rendering, one display |
 | Audio | 0 / 10 | Not implemented |

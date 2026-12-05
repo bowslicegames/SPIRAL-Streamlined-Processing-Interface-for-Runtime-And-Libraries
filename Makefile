@@ -247,10 +247,13 @@ gui-disk: $(IMAGE) disk
 vmm: $(VMM)
 $(VMM): tools/spiral-vm.c
 	@mkdir -p $(dir $@)
-	$(HOSTCC) -O2 -g -Wall -Wextra -o $@ $<
+	$(HOSTCC) -O2 -g -Wall -Wextra -pthread -o $@ $<
 
 test:
 	scripts/test.sh
+
+test-smp:
+	scripts/smp-test.sh
 
 test-nic:
 	NIC=user,model=e1000 scripts/test.sh

@@ -17,6 +17,7 @@
 #include "baseline.h"
 #include "xhci.h"
 #include "paging.h"
+#include "smp.h"
 
 static void banner(void) {
     static const char *const art[] = {
@@ -60,6 +61,7 @@ void kmain(uint32_t magic, uint32_t mbi) {
     /* CPU, ACPI, PCI and the disks are discovered before any section owns
      * them, so the store and the desktop see the same hardware. */
     platform_init();
+    smp_boot();
 
     /* The framebuffer is probed before the sections start so the desktop and
      * the pointer can use the real screen size from the first frame. */
@@ -78,10 +80,13 @@ void kmain(uint32_t magic, uint32_t mbi) {
     kprintf("\033[32m[ ok ]\033[0m randomness: %s\n", arch_random_source());
     kprintf("\033[32m[ ok ]\033[0m stack canaries: %s guard, every protected kernel frame\n",
             stackprotect_ready() && stackprotect_guard() ? "seeded" : "MISSING");
-    if (arch_cpu_count() > 0)
-        kprintf("\033[32m[ ok ]\033[0m smp: %d CPU%s in MADT, CPUID APIC id %u (AP startup not implemented)\n",
-                arch_cpu_count(), arch_cpu_count() == 1 ? "" : "s",
-                (unsigned)arch_lapic_id());
+    if (arch_cpu_count() > 1)
+        kprintf("\033[32m[ ok ]\033[0m smp: %d of %d CPUs online, APIC id %u, IPI %02x\n",
+                smp_cpu_count(), arch_cpu_count(), (unsigned)smp_apic_id(),
+                SMP_IPI_VECTOR);
+    else if (arch_cpu_count() > 0)
+        kprintf("\033[32m[ ok ]\033[0m smp: 1 of 1 CPU online, APIC id %u (no APs advertised)\n",
+                (unsigned)smp_apic_id());
     else
         kprintf("\033[1;33m[warn]\033[0m smp: no MADT processor list, single-CPU PIC boot\n");
     kprintf("\033[32m[ ok ]\033[0m gdt + tss, idt 256 vectors, pic, pit %lu Hz\n", arch_ticks_hz());

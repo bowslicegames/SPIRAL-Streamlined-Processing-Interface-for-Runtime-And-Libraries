@@ -26,6 +26,7 @@
 #include "image.h"
 #include "js.h"
 #include "part.h"
+#include "smp.h"
 
 static int pass_count, fail_count;
 
@@ -414,6 +415,9 @@ int selftest_run(bool verbose) {
           "one target, both joins succeed, slot lives until the last waiter");
     check(kthread_mixed_wait_selftest(), "kernel threads: host + thread join",
           "host join leaves the target for the thread waiter, which drains it");
+    check(smp_selftest(), "SMP: AP startup and IPIs",
+          smp_cpu_count() > 1 ? "every AP online, IPI round-trip"
+                              : "single CPU (no APs advertised)");
     check(proc_exec_selftest(), "execve: image replacement",
           "same pid and descriptors, a new program image runs");
     check(sched_priority_selftest(), "scheduler: priority",

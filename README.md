@@ -166,8 +166,9 @@ one row at a time. A thousand idle presents produce zero frames.
   stack backs the Linux socket ABI (`socket`, `connect`, `accept`, `bind`,
   `listen`, `sendto`, `recvfrom`, `getsockname`, `getpeername`, `shutdown`).
   Files can rename a file and uninstall a package from `/apps`; System offers
-  `Restart` and `Power off`. IPv6 TCP, DHCPv6, upstream routing, HTTP/2,
-  raw sockets and a DHCP server are **not** implemented; the IPv6
+  `Restart` and `Power off`. IPv6 TCP is client-only (no listening sockets);
+  DHCPv6, upstream routing, HTTP/2, raw sockets and a DHCP server are **not**
+  implemented; the IPv6
   link-local/SLAAC, ICMPv6, ND and UDP6 path is a tested foundation, not a
   full upstream stack.
 * **Browser engine and TLS.** The Browser is a graphical engine, not a text
@@ -192,8 +193,10 @@ one row at a time. A thousand idle presents produce zero frames.
   key schedule, certificate verification) with a TLS 1.2 ECDHE fallback,
   SNI, `http/1.1` ALPN, full chain and hostname checks against 120 roots
   generated from the system CA bundle by `tools/mkroots.py`, and fail-closed
-  handling of bad records, chains or names. There is **no JavaScript engine**,
-  HTTP/2, POST, proxy, font loading or OCSP/CRL checking yet, and a page still
+  handling of bad records, chains or names. A small JavaScript engine is built
+  into the kernel and self-tested, but the browser does not run page scripts
+  yet; HTTP/2, POST, proxy, font loading and OCSP/CRL checking are also
+  missing, and a page still
   blocks the cooperative UI while it is fetched.
 * **Persistent storage.** An ATA PIO driver (primary master, LBA28/48) backs a
   two-slot whole-tree snapshot store with header and payload CRC32s. The
@@ -494,11 +497,12 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 
 ## Roadmap
 
-The honest gaps, in rough priority order: a JavaScript engine for the
-browser, a journaling filesystem with partitions and multiple disks, ELF
+The honest gaps, in rough priority order: browser integration for the
+JavaScript engine, mounting the journalled filesystem as the system root and
+supporting multiple disks, ELF
 dynamic linking, a PE DLL loader, ARM64 execution for iOS/Android native code,
-SMP scheduling (the processor list and a ticket lock are in place; AP startup
-is not), a real Wi-Fi radio driver, audio, an installer/OS-update path, IPv6
-TCP/upstream routing, a graphics stack (GPU acceleration and mode setting
+per-CPU scheduling (APs start, take IPIs and idle; processes still run on the
+bootstrap CPU), a real Wi-Fi radio driver, audio, an installer/OS-update path,
+upstream IPv6 routing and DHCPv6, a graphics stack (GPU acceleration and mode setting
 beyond Bochs VBE), and a capability-based security model. None of these are
 claimed today.

@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <linux/kvm.h>
 #include <signal.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -208,10 +209,22 @@ static uint64_t ram_mib = DEFAULT_RAM_MIB;
 
 static int kvm_fd = -1;
 static int vm_fd = -1;
-static int vcpu_fd = -1;
-static struct kvm_run *run;
+struct vcpu {
+    int id;
+    int fd;
+    struct kvm_run *run;
+    pthread_t thread;
+};
+static struct vcpu vcpu_tab[8];
+static int ncpu = 1;
+static pthread_mutex_t dev_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Each vCPU thread programs these for itself; vCPU 0 also uses them on the
+ * main thread, which is why they are thread-local rather than per-VM. */
+static __thread int vcpu_fd = -1;
+static __thread struct kvm_run *run;
+static __thread int cur_id;
 
-static bool stop;
+static volatile sig_atomic_t stop;
 static int exit_code;
 static unsigned timeout_sec;          /* 0 = never time out (interactive) */
 
@@ -272,6 +285,7 @@ static void usage(FILE *out) {
         "  -drive file=FILE,if=ide           attach an IDE disk (primary)\n"
         "  --disk FILE           attach the same disk\n"
         "  --timeout SEC         stop an idle guest (0 disables, default 0)\n"
+        "  -smp N                 vCPUs to create (1..8, default 1)\n"
         "  --usb-keys             type \"usb\\n\" on the xHCI HID keyboard\n"
         "  --check-kvm           exit 0 only if a guest can actually boot\n"
         "  Ctrl-A X              quit the host console\n"
@@ -491,23 +505,29 @@ static void build_acpi(void) {
     memcpy(dsdt + 36, aml, sizeof aml);
     acpi_checksum(dsdt, 48);
 
-    /* MADT: one enabled processor, one local APIC and one IOAPIC; the
-     * kernel still boots on the PIC and does not start the APs. */
+    /* MADT: one enabled processor per vCPU, plus the IOAPIC.  The kernel
+     * starts an AP only when this list has more than one entry, so the table
+     * and -smp must agree. */
     uint8_t *madt = ram + MADT_ADDR;
-    acpi_header(madt, "APIC", 64, 4, "SPIRALMADT");
+    uint32_t madt_len = 44 + (uint32_t)ncpu * 8 + 12;
+    acpi_header(madt, "APIC", madt_len, 4, "SPIRALMADT");
     wr32(madt + 36, 0xFEE00000);          /* local APIC */
     wr32(madt + 40, 1);                   /* PC-AT compatible */
-    madt[44] = 0;                         /* processor local APIC */
-    madt[45] = 8;
-    madt[46] = 0;                         /* ACPI processor id */
-    madt[47] = 0;                         /* local APIC id */
-    wr32(madt + 48, 1);                   /* enabled */
-    madt[52] = 1;                         /* IOAPIC entry */
-    madt[53] = 12;
-    madt[54] = 0;                         /* IOAPIC id */
-    wr32(madt + 56, 0xFEC00000);
-    wr32(madt + 60, 0);                   /* GSI base */
-    acpi_checksum(madt, 64);
+    for (int i = 0; i < ncpu; i++) {
+        uint8_t *e = madt + 44 + i * 8;
+        e[0] = 0;                         /* processor local APIC */
+        e[1] = 8;
+        e[2] = (uint8_t)i;                /* ACPI processor id */
+        e[3] = (uint8_t)i;                /* local APIC id */
+        wr32(e + 4, 1);                   /* enabled */
+    }
+    uint8_t *ioapic = madt + 44 + ncpu * 8;
+    ioapic[0] = 1;
+    ioapic[1] = 12;
+    ioapic[2] = 0;
+    wr32(ioapic + 4, 0xFEC00000);
+    wr32(ioapic + 8, 0);
+    acpi_checksum(madt, madt_len);
 
     /* MCFG: configuration space is one ECAM window for bus 0.  The kernel
      * uses it for enumeration, so a scan is memory reads, not 16 Ki port
@@ -1720,6 +1740,11 @@ static void io_out(uint16_t port, uint32_t value) {
         pci_cfg_write(pci_cfg_address, value);
         return;
     }
+    if (port == 0xE9) {                     /* debug console for bring-up */
+        fputc((int)(value & 0xFF), stderr);
+        fflush(stderr);
+        return;
+    }
     if (port == TEST_EXIT_PORT) {
         exit_code = (int)((value >> 1) & 0xFF);
         fprintf(stderr,
@@ -1897,15 +1922,48 @@ static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
     }
 #endif
 
-    vcpu_fd = ioctl(vm_fd, KVM_CREATE_VCPU, 0);
-    if (vcpu_fd < 0) die("KVM_CREATE_VCPU: %s", strerror(errno));
+    /* A vCPU without an explicit CPUID is not a full CPU: the APs came up
+     * without LM in CPUID and KVM rejected their EFER write.  Program the
+     * supported feature set once for the whole VM, as QEMU does. */
+    static struct {
+        struct kvm_cpuid2 hdr;
+        struct kvm_cpuid_entry2 entries[160];
+    } cpuid;
+    memset(&cpuid, 0, sizeof cpuid);
+    cpuid.hdr.nent = 160;
+    if (ioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cpuid) < 0)
+        die("KVM_GET_SUPPORTED_CPUID: %s", strerror(errno));
+
     int run_size = ioctl(kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
     if (run_size < (int)sizeof(struct kvm_run)) die("KVM run size is too small");
-    run = mmap(NULL, (size_t)run_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-               vcpu_fd, 0);
-    if (run == MAP_FAILED) die("cannot map the KVM run page: %s", strerror(errno));
-
-    if (program_entry_state(kvm_fd, vcpu_fd, entry, mb2_addr) < 0)
+    for (int i = 0; i < ncpu; i++) {
+        struct vcpu *v = &vcpu_tab[i];
+        v->id = i;
+        v->fd = ioctl(vm_fd, KVM_CREATE_VCPU, i);
+        if (v->fd < 0) die("KVM_CREATE_VCPU %d: %s", i, strerror(errno));
+        /* CPUID is per-vCPU: without it an AP has no LM/NX feature bits and
+         * KVM rejects the EFER write that enters long mode.  Leaf 1's EBX
+         * carries the logical APIC id; the supported set has the host's id,
+         * so patch it per vCPU or the guest's CPUID-derived id will not match
+         * the MADT and IPIs go to the wrong CPU. */
+        for (unsigned e = 0; e < cpuid.hdr.nent; e++) {
+            if (cpuid.entries[e].function == 1)
+                cpuid.entries[e].ebx = (cpuid.entries[e].ebx & 0x00FFFFFFu) |
+                                       ((uint32_t)i << 24);
+            else if (cpuid.entries[e].function == 0x0B ||
+                     cpuid.entries[e].function == 0x1F)
+                cpuid.entries[e].edx = (uint32_t)i;
+        }
+        if (ioctl(v->fd, KVM_SET_CPUID2, &cpuid) < 0)
+            die("KVM_SET_CPUID2 vCPU %d: %s", i, strerror(errno));
+        v->run = mmap(NULL, (size_t)run_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                      v->fd, 0);
+        if (v->run == MAP_FAILED)
+            die("cannot map the KVM run page for vCPU %d: %s", i, strerror(errno));
+    }
+    /* Only the boot CPU is programmed.  The APs stay in their reset state and
+     * KVM's in-kernel local APIC starts them when the guest sends INIT/SIPI. */
+    if (program_entry_state(kvm_fd, vcpu_tab[0].fd, entry, mb2_addr) < 0)
         die("cannot program the guest entry state: %s", strerror(errno));
 }
 
@@ -2068,11 +2126,25 @@ done:
     return result;
 }
 
-static void run_guest(void) {
-    last_activity = now_ms();
+static void run_guest(struct vcpu *self);
+
+static void *vcpu_thread(void *arg) {
+    run_guest((struct vcpu *)arg);
+    return NULL;
+}
+
+static void on_usr1(int sig) { (void)sig; }
+
+static void run_guest(struct vcpu *self) {
+    vcpu_fd = self->fd;
+    run = self->run;
+    cur_id = self->id;
+    if (cur_id == 0) last_activity = now_ms();
     while (!stop) {
         if (ioctl(vcpu_fd, KVM_RUN, 0) < 0) {
             if (errno == EINTR) {
+                if (stop) return;
+                if (cur_id != 0) continue;
                 /* The periodic alarm wakes even a guest that spins with no
                  * VM exits; no serial/disk activity for the timeout means it
                  * is idle, halted or wedged, so stop it here as well. */
@@ -2086,27 +2158,39 @@ static void run_guest(void) {
                 }
                 continue;
             }
-            fprintf(stderr, "spiral-vm: KVM_RUN: %s\n", strerror(errno));
+            if (errno == EAGAIN) {
+                /* An AP that has not received INIT/SIPI yet is simply not
+                 * runnable; wait for the guest to start it. */
+                usleep(1000);
+                continue;
+            }
+            fprintf(stderr, "spiral-vm: vCPU %d KVM_RUN: %s\n", cur_id,
+                    strerror(errno));
             exit_code = 1;
             return;
         }
 
-        kvm_runs++;
+        __atomic_fetch_add(&kvm_runs, 1, __ATOMIC_RELAXED);
         if (!vm_start_ms) vm_start_ms = now_ms();
         switch (run->exit_reason) {
         case KVM_EXIT_IO:
-            io_exits++;
+            __atomic_fetch_add(&io_exits, 1, __ATOMIC_RELAXED);
+            pthread_mutex_lock(&dev_lock);
             handle_io();
-            poll_stdin();
+            pthread_mutex_unlock(&dev_lock);
+            if (cur_id == 0) poll_stdin();
             break;
         case KVM_EXIT_MMIO:
-            mmio_exits++;
+            __atomic_fetch_add(&mmio_exits, 1, __ATOMIC_RELAXED);
+            pthread_mutex_lock(&dev_lock);
             handle_mmio();
+            pthread_mutex_unlock(&dev_lock);
             break;
         case KVM_EXIT_HLT:
-            hlt_exits++;
-            poll_stdin();
+            __atomic_fetch_add(&hlt_exits, 1, __ATOMIC_RELAXED);
+            if (cur_id == 0) poll_stdin();
             usleep(500);
+            if (cur_id != 0) continue;
             if (timeout_sec && now_ms() - last_activity > timeout_sec * 1000ULL) {
                 fprintf(stderr, "spiral-vm: guest idle for %u s, stopping\n",
                         timeout_sec);
@@ -2203,6 +2287,13 @@ int main(int argc, char **argv) {
             set_disk(argv[++i]);
         } else if (!strcmp(a, "--usb-keys")) {
             usb_keys = true;
+        } else if ((!strcmp(a, "-smp") || !strcmp(a, "--smp")) && i + 1 < argc) {
+            const char *v = argv[++i];
+            const char *eq = strchr(v, '=');
+            unsigned n = (unsigned)strtoul(eq ? eq + 1 : v, NULL, 0);
+            if (n < 1) n = 1;
+            if (n > 8) n = 8;
+            ncpu = (int)n;
         } else if (!strcmp(a, "--timeout") && i + 1 < argc) {
             timeout_sec = (unsigned)strtoul(argv[++i], NULL, 0);
         } else if (!strcmp(a, "--check-kvm")) {
@@ -2253,9 +2344,29 @@ int main(int argc, char **argv) {
     atexit(terminal_restore);
     int status = 0;
     kvm_init(entry, MB2_ADDR);
-    fprintf(stderr, "spiral-vm: %s, %lu MiB, entry %08x, Multiboot 2 at %08x\n",
-            kernel, (unsigned long)ram_mib, entry, MB2_ADDR);
-    run_guest();
+    fprintf(stderr, "spiral-vm: %s, %lu MiB, %d vCPU%s, entry %08x, "
+                    "Multiboot 2 at %08x\n",
+            kernel, (unsigned long)ram_mib, ncpu, ncpu == 1 ? "" : "s",
+            entry, MB2_ADDR);
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_usr1;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;                 /* no SA_RESTART: wakes KVM_RUN */
+        sigaction(SIGUSR1, &sa, NULL);
+    }
+    for (int i = 1; i < ncpu; i++)
+        if (pthread_create(&vcpu_tab[i].thread, NULL, vcpu_thread,
+                           &vcpu_tab[i]) != 0)
+            die("cannot start vCPU %d", i);
+
+    run_guest(&vcpu_tab[0]);
+    stop = 1;
+    for (int i = 1; i < ncpu; i++)
+        pthread_kill(vcpu_tab[i].thread, SIGUSR1);
+    for (int i = 1; i < ncpu; i++)
+        pthread_join(vcpu_tab[i].thread, NULL);
     status = exit_code;
     terminal_restore();
 

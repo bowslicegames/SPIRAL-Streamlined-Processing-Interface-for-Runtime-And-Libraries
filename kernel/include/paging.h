@@ -42,6 +42,7 @@ uint64_t paging_query(uint64_t va);
 void *paging_map(uint64_t phys, size_t bytes);
 void *paging_map_rw(uint64_t phys, size_t bytes);
 void  paging_flush(void);
+bool  paging_allow_exec(uint64_t virt, size_t bytes);
 uint64_t paging_window_used(void);
 
 #endif /* SPIRAL_PAGING_H */

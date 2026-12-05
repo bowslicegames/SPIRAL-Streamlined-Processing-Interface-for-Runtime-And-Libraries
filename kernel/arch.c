@@ -10,6 +10,8 @@ void arch_enter_user(uint64_t entry, uint64_t user_rsp, uint64_t kernel_rsp) __a
 
 /* Symbol from boot64.S */
 void arch_load_gdt(void *gdtr);
+/* smp.c */
+void smp_ipi(void);
 
 /* ------------------------------------------------------------------- TSS */
 
@@ -117,7 +119,13 @@ void idt_init(void) {
 
     for (int i = 0; i < 48; i++) idt_gate(i, isr_stub_table[i], 0x8E);
     idt_gate(0x80, isr_stub_table[48], 0xEE); /* DPL 3: user syscall gate */
+    idt_gate(240, isr_stub_table[49], 0x8E);  /* inter-processor interrupt */
 
+    arch_load_idt();
+}
+
+/* Application processors load the same IDT from their own C entry. */
+void arch_load_idt(void) {
     __asm__ volatile("lidt %0" ::"m"(idtr));
 }
 
@@ -371,6 +379,11 @@ void isr_dispatch(regs_t *r) {
     if (v == 0x80) {
         r->rax = (uint64_t)syscall_exec(r->rax, r->rdi, r->rsi, r->rdx,
                                         r->r10, r->r8, r->r9);
+        return;
+    }
+
+    if (v == 240) {
+        smp_ipi();
         return;
     }
 

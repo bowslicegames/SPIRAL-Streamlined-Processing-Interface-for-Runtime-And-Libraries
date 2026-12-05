@@ -94,6 +94,28 @@ static bool kernel_page_flags(uint64_t pa, uint64_t *out) {
     return true;
 }
 
+/* The AP trampoline runs from low memory, which paging_protect_kernel()
+ * deliberately marks NX.  Make the page executable again before starting
+ * secondary CPUs: with EFER.NXE still clear at that point a stale NX bit is a
+ * reserved-bit fault, and the AP would triple fault on its first fetch. */
+bool paging_allow_exec(uint64_t virt, size_t bytes) {
+    uint64_t *pml4 = pml4_current();
+    if (!pml4 || !(pml4[0] & PTE_PRESENT)) return false;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4[0] & PTE_ADDR_MASK);
+    if (!(pdpt[0] & PTE_PRESENT) || (pdpt[0] & PTE_HUGE)) return false;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[0] & PTE_ADDR_MASK);
+    uint64_t first = virt & ~0x1FFFFFULL;
+    uint64_t last = (virt + bytes - 1) & ~0x1FFFFFULL;
+    for (uint64_t base = first; base <= last; base += 0x200000ULL) {
+        size_t i2 = (base >> 21) & 0x1FF;
+        if (!(pd[i2] & PTE_PRESENT)) return false;
+        pd[i2] &= ~PTE_NX;
+        invlpg(base);
+    }
+    paging_flush();
+    return true;
+}
+
 bool paging_protect_kernel(void) {
     uint64_t *pml4 = pml4_current();
     if (!pml4) return false;

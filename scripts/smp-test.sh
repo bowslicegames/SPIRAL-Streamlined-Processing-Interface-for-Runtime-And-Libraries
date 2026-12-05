@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Boot the self-test image on four CPUs and require every AP to come online,
+# take an IPI and be accounted for by the kernel.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+BUILD_DIR=build-test
+CPUS=${SMP_CPUS:-4}
+LOG=$(mktemp -t spiral-smp.XXXXXX)
+cleanup() { rm -f "$LOG"; }
+trap cleanup EXIT
+
+echo "building self-test image..."
+if ! make BUILD="$BUILD_DIR" CFLAGS_EXTRA='-DSPIRAL_SELFTEST -DSPIRAL_TEST_EXIT'; then
+    echo "FAIL: build failed" >&2
+    exit 1
+fi
+
+machine=${SPIRAL_MACHINE:-auto}
+if [ "$machine" = auto ]; then
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ] && make vmm >/dev/null 2>&1 &&
+       build/spiral-vm --check-kvm >/dev/null 2>&1; then
+        machine=spiral-vm
+    else
+        machine=qemu
+    fi
+fi
+
+case "$machine" in
+spiral-vm)
+    make vmm >/dev/null
+    timeout 180 build/spiral-vm -kernel "$BUILD_DIR/spiral.elf" -smp "$CPUS" \
+        -m 512M -display none -serial stdio --usb-keys --timeout 120 > "$LOG" 2>&1
+    ;;
+qemu)
+    timeout 180 scripts/qemu.sh -kernel "$BUILD_DIR/spiral.elf" -smp "$CPUS" \
+        -display none -serial stdio -no-reboot -m 512M -nic none \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1
+    ;;
+*)
+    echo "FAIL: SPIRAL_MACHINE must be auto, spiral-vm or qemu" >&2
+    exit 2
+    ;;
+esac
+
+status=$?
+plain=$(sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\x1b\[K//g' -e 's/\r//g' "$LOG")
+
+if grep -q "smp: $CPUS of $CPUS CPUs online" <<<"$plain" &&
+   grep -q "PASS  SMP: AP startup and IPIs" <<<"$plain" &&
+   grep -q "SELFTEST: PASS" <<<"$plain"; then
+    grep -E "smp:|SMP:|SELFTEST:" <<<"$plain" || true
+    echo "smp: PASS"
+    exit 0
+fi
+
+echo "smp: FAIL (machine status $status)" >&2
+echo "---------------- kernel output ----------------" >&2
+echo "$plain" >&2
+exit 1

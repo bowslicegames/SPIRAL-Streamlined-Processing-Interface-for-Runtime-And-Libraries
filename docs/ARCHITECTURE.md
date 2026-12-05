@@ -144,10 +144,10 @@ fault releases that process's address space as soon as the next ready
 process is active; the final process's space is released by `proc_reset()`
 when the shell resumes.
 
-There are 16 slots and one CPU: scheduling is round-robin, with no priorities,
-cooperative kernel threads and no AP startup. The MADT processor list is
-parsed and a ticket spinlock exists for the day APs start, but every process
-runs on the bootstrap CPU. `wait4` blocks (or returns 0 with
+There are 16 slots. Scheduling is priority-aware round-robin. Every AP in the
+MADT is started through a real-mode trampoline that enters long mode, loads a
+per-CPU GDT/TSS/stack, enables its local APIC and takes vector 0xF0 IPIs; the
+APs then idle, and every process still runs on the bootstrap CPU. `wait4` blocks (or returns 0 with
 `WNOHANG`);
 `ps` reports the process
 table and the current process.
@@ -427,6 +427,7 @@ framebuffer:
   fail-closed; revocation (OCSP/CRL) is not implemented.
 
 Limits are fixed at compile time (document arena, three tabs, 64 history
-entries, 32 bookmarks, bounded image dimensions and decoded size). JavaScript,
-HTTP/2, POST, proxies and web fonts are not implemented and pages that depend
-on them degrade accordingly.
+entries, 32 bookmarks, bounded image dimensions and decoded size). A small
+JavaScript engine exists in the kernel, but the browser does not run page
+scripts; HTTP/2, POST, proxies and web fonts are not implemented and pages
+that depend on them degrade accordingly.
