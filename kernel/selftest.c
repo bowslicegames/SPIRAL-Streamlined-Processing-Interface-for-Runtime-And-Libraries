@@ -24,6 +24,8 @@
 #include "crypto.h"
 #include "tls.h"
 #include "image.h"
+#include "js.h"
+#include "part.h"
 
 static int pass_count, fail_count;
 
@@ -412,6 +414,20 @@ int selftest_run(bool verbose) {
           "one target, both joins succeed, slot lives until the last waiter");
     check(kthread_mixed_wait_selftest(), "kernel threads: host + thread join",
           "host join leaves the target for the thread waiter, which drains it");
+    check(proc_exec_selftest(), "execve: image replacement",
+          "same pid and descriptors, a new program image runs");
+    check(sched_priority_selftest(), "scheduler: priority",
+          "higher priority runs first without starving the rest");
+    check(cred_selftest(), "users and permissions",
+          "uid/gid credentials, mode bits, root bypass, refused access");
+    check(part_selftest(), "disk partitions",
+          "MBR and GPT are written, re-read and rejected when corrupt");
+    check(spiralfs_selftest(), "journalled filesystem",
+          "format, create/write/read, committed replay, torn transaction dropped");
+    check(js_selftest(), "JavaScript engine",
+          "lexer, parser, closures, arrays, strings, exceptions");
+    check(net6_tcp_selftest(), "TCP over IPv6",
+          "handshake, in-order data, close, refused and reset paths");
     check(proc_stack_guard_checks() > 0, "process stacks: bottom guards",
           "checked on activation, exit and reap");
 

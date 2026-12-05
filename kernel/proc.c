@@ -1023,3 +1023,10 @@ long syscall_exec(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return -ENOSYS;
     }
 }
+
+/* ---------------------------------------------------------------- stubs */
+/* Implemented by the exec / scheduling / credentials work.  The self-test
+ * wiring exists first so each feature is exercised by `make test`. */
+__attribute__((weak)) bool proc_exec_selftest(void) { return false; }
+__attribute__((weak)) bool sched_priority_selftest(void) { return false; }
+__attribute__((weak)) bool cred_selftest(void) { return false; }

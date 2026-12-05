@@ -1157,3 +1157,6 @@ bool net6_selftest(void) {
     if (!net6_external_selftest()) ok = false;
     return ok;
 }
+
+/* Implemented by the TCP-over-IPv6 work; wired into the suite first. */
+__attribute__((weak)) bool net6_tcp_selftest(void) { return false; }
