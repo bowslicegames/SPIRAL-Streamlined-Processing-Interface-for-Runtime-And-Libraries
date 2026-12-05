@@ -27,19 +27,17 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 ## Recorded evidence
 
-* `2026-12-05`, commit `88c6c15`, GitHub Actions run `47535663021`
+* `2026-12-05`, commit `45c6692`, GitHub Actions run `47537165871`
   (`Release ISO`): the base self-test, 802.11 self-test, IPv6/network
   self-test, hybrid ISO build, and BIOS + UEFI/OVMF boots all succeeded (the
   base step runs `scripts/test.sh`, which exits non-zero unless the suite
-  prints PASS; that code printed `SELFTEST: PASS 86/86`).  The job's only
-  failure is the pre-existing "Publish the GitHub release" tag guard, because
-  1.1.2 is already published and the version was not bumped.
-* The follow-up join-context fix and mixed-waiter check are newer than that
-  run: locally the same tree prints `SELFTEST: PASS 87/87`; the CI run for the
-  follow-up commit is recorded here once it completes.
-* `2026-12-05`, commit `88c6c15`, run `47535662891` (`Publish Docker image`):
-  image build, in-container ISO rebuild and smoke test, and GHCR push all
-  succeeded.
+  prints PASS; the local run of the same commit printed `SELFTEST: PASS
+  87/87`).  Steps 1-13 succeeded; the only failure is step 14, the pre-existing
+  "Publish the GitHub release" tag guard, because 1.1.2 is already published
+  and the version was not bumped.
+* `2026-12-05`, commit `45c6692`, run `47537165819` (`Publish Docker image`):
+  the workflow completed and GHCR publishes `sha-45c6692715a3` alongside
+  `latest` and `1.1.2` (anonymous registry query).
 * Local KVM run after the join-context fix: `make test` reports
   `SELFTEST: PASS 87/87`; the gate printed `stack canaries: 299 kernel call
   sites, 2 in /bin/hello`.  A control build with `-fno-stack-protector` kept
@@ -51,7 +49,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
-| Reproducible v1.1.2 baseline | VERIFIED | Local KVM: `SELFTEST: PASS 87/87` after the join fix (86/86 in CI run `47535663021`; 80/80 at v1.1.2), ~200 ms. |
+| Reproducible v1.1.2 baseline | VERIFIED | Local KVM and CI run `47537165871`: `SELFTEST: PASS 87/87` (80/80 at v1.1.2), ~200 ms. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
@@ -70,10 +68,11 @@ make test-fwcfg           # the APPS_TAR host inbox
 | `wait` | TESTED | blocking and `WNOHANG` cases. |
 | Preemptive scheduling | TESTED | PIT tick switches `forkdemo` parent/child. |
 | Priority-aware scheduling | NOT STARTED | Round-robin only. |
-| Kernel threads | VERIFIED | create/yield/exit/join and stack guards; CI base suite passed (86/86 at run `47535663021`), local follow-up 87/87. |
-| Thread join correctness | VERIFIED | `kthread_completion_selftest`: join may only return after the body's last store; reaped id rejected; CI run `47535663021`. |
-| Threads joining threads | VERIFIED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`; CI run `47535663021`. |
-| Several waiters on one target | VERIFIED | `kthread_multi_wait_selftest`: two joiners, slot survives the first finish and is reaped by the last; CI run `47535663021`. |
+| Kernel threads | VERIFIED | create/yield/exit/join, resume-context and stack guards; CI run `47537165871` passed the base suite. |
+| Thread join correctness | VERIFIED | `kthread_completion_selftest`: join may only return after the body's last store; reaped id rejected; CI run `47537165871`. |
+| Threads joining threads | VERIFIED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`; CI run `47537165871`. |
+| Several waiters on one target | VERIFIED | `kthread_multi_wait_selftest`: two joiners, slot survives the first finish and is reaped by the last; CI run `47537165871`. |
+| Host + thread join on one target | VERIFIED | `kthread_mixed_wait_selftest`: the host finish leaves the target to the thread waiter, which drains it; unreaped count visible; body-entry counters require one run. |
 | Per-CPU scheduling | NOT STARTED | Single bootstrap CPU. |
 | SMP AP startup and IPIs | NOT STARTED | MADT parsed; boot line says AP startup is not implemented. |
 | Interrupt and timer handling | TESTED | IDT, PIT at 1 kHz, IRQ paths. |
@@ -100,7 +99,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | SMEP | TESTED | CR4.SMEP read back in the self-test when offered. |
 | SMAP | NOT STARTED | Deliberately off until every user copy has STAC/CLAC. |
 | ASLR | NOT STARTED | Fixed user base and stack top. |
-| Stack protection | VERIFIED | `-fstack-protector-strong` + global canary seeded at the top of `kmain()`; `scripts/test.sh` asserts 299 kernel and 2 user call sites; per-proc/thread bottom guards; CI run `47535663021`. |
+| Stack protection | VERIFIED | `-fstack-protector-strong` + global canary seeded at the top of `kmain()`; `scripts/test.sh` asserts 299 kernel and 2 user call sites; per-proc/thread bottom guards; CI run `47537165871`. |
 | Canary failure path | VERIFIED | `/bin/smash` deliberately overruns a 16-byte buffer: the user epilogue reports `stack smashing detected` and exits 139; run by `make test`. |
 | Page-fault handling | TESTED | User faults are isolated; kernel faults panic. |
 | Allocation-failure handling | IN PROGRESS | Checked in the main paths; not fault-injected everywhere. |
@@ -272,7 +271,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Resource limits | NOT STARTED | |
 | Crash recovery / diagnostics | TESTED (subset) | process faults, stack canaries, restartable sections. |
 | Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs exist and [HARDWARE-VALIDATION.md](HARDWARE-VALIDATION.md) gives the record fields and boot/USB/network/graphics procedure; no physical result is claimed. |
-| BIOS and UEFI CI | VERIFIED | Run `47535663021` builds the hybrid ISO and boots it under BIOS and UEFI/OVMF. |
+| BIOS and UEFI CI | VERIFIED | Run `47537165871` builds the hybrid ISO and boots it under BIOS and UEFI/OVMF. |
 | Multiple memory sizes / SMP VMs | IN PROGRESS | 256 MiB default; single vCPU (no AP startup). |
 | Sanitizers / static analysis | IN PROGRESS | host DOM test has an ASAN build; the kernel is not sanitised. |
 | Negative/fault-injection/concurrency suites | IN PROGRESS | Invalid-pointer and RWX tests; no fault injection. |
@@ -286,7 +285,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
 | Release gated on passing tests | VERIFIED | `Release ISO` runs the suites before publishing. |
-| Current release | v1.1.2 | 1.1.2 is the last published ISO. The stack-canary/join increment on `main` passed every test step but did not publish a new release: the tag guard correctly refuses to republish 1.1.2. |
+| Current release | v1.1.2 | 1.1.2 is the last published ISO. `main` at `45c6692` passed every test step but did not publish a new release: the tag guard correctly refuses to republish 1.1.2. |
 
 ## 15. Audits
 
