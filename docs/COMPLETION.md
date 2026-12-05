@@ -1,0 +1,300 @@
+# Spiral completion checklist
+
+This is the persistent, requirement-by-requirement record for the "complete the
+operating system" mission.  It is deliberately conservative: a status describes
+**evidence**, not whether source code exists.
+
+| Status | Meaning |
+|---|---|
+| NOT STARTED | No implementation, or only an unrelated hook. |
+| IN PROGRESS | Some code exists, but requirements or tests are missing. |
+| IMPLEMENTED | The code exists and builds; it has not been exercised. |
+| TESTED | Exercised reproducibly in the host harness, spiral-vm or QEMU. |
+| VERIFIED | TESTED plus an independent reproducible gate (CI job, hardware run, or a committed test whose output is recorded here). |
+| BLOCKED | An external resource is missing; everything implementable without it is done, the exact missing resource is named, and what stays unverified is stated. |
+
+Evidence commands are reproducible from a clean checkout:
+
+```sh
+make test                 # in-kernel suite (spiral-vm/KVM preferred)
+make test-iso             # BIOS + UEFI/OVMF boot of the hybrid ISO
+make test-storage         # AHCI/NVMe persistence across two boots
+make test-net             # e1000: DHCP, ping, HTTP, sockets, inbound HTTP
+make test-net-rtl         # the same suite on RTL8139
+make test-wifi            # 802.11 frames over the PCI test radio
+make test-fwcfg           # the APPS_TAR host inbox
+```
+
+## 1. Baseline and project inspection
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
+| Reproducible v1.1.2 baseline | VERIFIED | `make test` on KVM: `SELFTEST: PASS 84/84` after this increment (80/80 at v1.1.2), ~200 ms. |
+| Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
+| Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
+| Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
+
+## 2. Kernel and process architecture
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Boot and kernel initialisation | VERIFIED | Multiboot 1+2, long mode, ISO BIOS+UEFI CI test. |
+| CPU privilege separation | TESTED | ring-3 `/bin/kaccess` cannot read kernel memory. |
+| Stable system-call interface | TESTED | Linux + Darwin + Win32 dispatch in `kernel/syscall.c`; `fsio` exercises offsets, `O_APPEND`, `getrandom`. |
+| Independent address spaces | TESTED | `user_space_selftest`, per-process CR3. |
+| Process creation, termination, reaping | TESTED | `forkdemo`, `waitdemo`, frame-reclamation check. |
+| `fork` | TESTED | `forkdemo`, `forkfd`, `fpu`, `tls`. |
+| `exec` | NOT STARTED | There is no in-place `execve`; a new image always creates a new process. |
+| `wait` | TESTED | blocking and `WNOHANG` cases. |
+| Preemptive scheduling | TESTED | PIT tick switches `forkdemo` parent/child. |
+| Priority-aware scheduling | NOT STARTED | Round-robin only. |
+| Kernel threads | TESTED | create/yield/exit/join, stack guards; new wait-queue test. |
+| Thread join correctness | VERIFIED | `kthread_completion_selftest`: join may only return after the body's last store; reaped id rejected. |
+| Threads joining threads | TESTED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`. |
+| Per-CPU scheduling | NOT STARTED | Single bootstrap CPU. |
+| SMP AP startup and IPIs | NOT STARTED | MADT parsed; boot line says AP startup is not implemented. |
+| Interrupt and timer handling | TESTED | IDT, PIT at 1 kHz, IRQ paths. |
+| Deferred work queues | NOT STARTED | Restartable sections are not a workqueue. |
+| Deadlock prevention / debugging | IN PROGRESS | Self-join and blocked-target joins return `EDEADLK`; no lock dependency tracker. |
+| Kernel panic diagnostics | TESTED | `kpanic()` serial report; stack-canary failure uses it. |
+| Recovery from process failure | TESTED | `/bin/fault` returns 139 and the shell survives. |
+
+## 3. Memory management and security
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Physical memory discovery | VERIFIED | Multiboot memory map, `baseline` memory target. |
+| Page allocator | TESTED | zeroed frames, alloc/free cycle, double-free panic. |
+| Virtual memory manager | TESTED | per-process PML4, W^X, `munmap` returns frames. |
+| Per-process page tables | TESTED | `user_space_selftest` reads a fresh CR3 back. |
+| Demand allocation | NOT STARTED | Mappings are populated eagerly. |
+| `mmap` / `munmap` | TESTED | `/bin/fsio` and `user_unmap_selftest`. |
+| Shared memory | NOT STARTED | No `MAP_SHARED` between processes. |
+| Copy-on-write | NOT STARTED | Fork copies every page eagerly. |
+| Guard pages | IN PROGRESS | Compiler canaries plus stack-bottom guard words; no unmapped guard *page* yet. |
+| Kernel/user separation | TESTED | SMEP on; ring-3 kernel read faults. |
+| W^X and NX | VERIFIED | Real PTE checks for text/rodata/data, user RWX request faults. |
+| SMEP | TESTED | CR4.SMEP read back in the self-test when offered. |
+| SMAP | NOT STARTED | Deliberately off until every user copy has STAC/CLAC. |
+| ASLR | NOT STARTED | Fixed user base and stack top. |
+| Stack protection | TESTED | `-fstack-protector-strong` + global canary, 299 call sites in the kernel ELF; per-proc/thread bottom guards. |
+| Page-fault handling | TESTED | User faults are isolated; kernel faults panic. |
+| Allocation-failure handling | IN PROGRESS | Checked in the main paths; not fault-injected everywhere. |
+| No process-teardown leaks | TESTED | frame count before/after `waitdemo`. |
+| Page-table reclamation | TESTED | `munmap` + reap tests. |
+| Safe DMA memory / IOMMU | NOT STARTED | Physical buffers are used directly; no IOMMU. |
+| System-call pointer validation | IN PROGRESS | `user_range_ok`/copy helpers on the main paths; no exhaustive audit. |
+| Permission model for users/files/devices | NOT STARTED | Single root-like context; file modes are stored, not enforced per uid. |
+| Security regression tests | IN PROGRESS | kernel read, RWX, invalid pointers; no fuzzing. |
+
+## 4. Boot, firmware and hardware discovery
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| BIOS boot | VERIFIED | hybrid ISO booted by `make test-iso` in CI (i440fx). |
+| UEFI boot | VERIFIED | the same ISO under OVMF (q35) in CI. |
+| ACPI discovery | TESTED | RSDP/XSDT/FADT/MADT/MCFG/HPET. |
+| ACPI power management | TESTED | `_S5_` poweroff; reset fallback. |
+| MADT CPU discovery | TESTED | processor count/APIC id in boot line and self-test. |
+| PCI/PCIe discovery | TESTED | legacy configuration space and ECAM. |
+| MSI/MSI-X | NOT STARTED | All drivers poll. |
+| APIC / I/O APIC | IN PROGRESS | LAPIC id is read; the PIC/PIT path is what runs. |
+| HPET / RTC | IN PROGRESS | HPET table parsed; PIT is the clock source. |
+| CPU feature detection | TESTED | NX, SMEP, RDRAND, RDSEED, brand. |
+| Memory map handling | TESTED | lower/upper memory and full map. |
+| Reliable shutdown/reboot | TESTED | `halt`/`reboot` paths. |
+| Unsupported-hardware diagnostics | TESTED | `platform`, `baseline`, boot `[ .. ]` lines. |
+
+## 5. Storage, filesystems and installation
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| AHCI SATA | TESTED | QEMU `make test-storage`. |
+| NVMe | TESTED | QEMU `make test-storage`. |
+| USB mass storage | NOT STARTED | xHCI supports HID only. |
+| Partition tables (MBR/GPT) | NOT STARTED | The whole disk is one snapshot store. |
+| Filesystem mounting | IN PROGRESS | ramfs root; no mount of foreign filesystems. |
+| Filesystem creation | IN PROGRESS | ramfs only, in memory. |
+| Directories, permissions, metadata | TESTED | create/rename/unlink, mode preservation. |
+| Symbolic links | NOT STARTED | |
+| File locking | NOT STARTED | |
+| Buffered I/O, caching, flush | IN PROGRESS | ramfs plus whole-image snapshots. |
+| Crash recovery / journalling | NOT STARTED | Snapshot generations detect a torn write, they do not repair one. |
+| Large files / long names / indexing | IN PROGRESS | Name lengths are bounded; no directory index. |
+| Writable native filesystem on a partition | NOT STARTED | `/home` is a disk snapshot, not a filesystem. |
+| Installer | NOT STARTED | The image is live-only. |
+
+## 6. USB and peripherals
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| xHCI | TESTED | enumeration and HID reports on spiral-vm (scripted keys). |
+| EHCI | NOT STARTED | |
+| Hubs | NOT STARTED | Root ports only. |
+| USB mass storage | NOT STARTED | |
+| USB HID keyboard/mouse | TESTED | `usb hid` checks. |
+| Touchscreen | TESTED | serial digitizer path, absolute pointer. |
+| Game controllers | NOT STARTED | |
+| Hotplug and removal | NOT STARTED | Enumerated once at boot. |
+| Transfer error handling / endpoint management | IN PROGRESS | Event-ring re-arm; no reset/recovery policy. |
+| Unified input subsystem | TESTED | `input_poll_event` for PS/2, USB HID and touch. |
+
+## 7. Networking and Wi-Fi
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Real Wi-Fi hardware driver | NOT STARTED | The 802.11 code is a PCI test transport plus a software fallback. |
+| Scanning / authentication / association | TESTED (test radio) | 802.11 management frames; not hardware. |
+| WPA2 / WPA3 | NOT STARTED | No 4-way handshake, no CCMP. |
+| Ethernet | TESTED | e1000 and RTL8139 via QEMU. |
+| ARP / IPv4 / ICMP / UDP / TCP | TESTED | `make test-net`. |
+| DHCPv4 / DNS | TESTED | `make test-net`. |
+| IPv6 / ND / SLAAC / UDP6 | TESTED | in-kernel suite plus `test-net` against QEMU's IPv6 router. |
+| DHCPv6 | NOT STARTED | |
+| TCP over IPv6 | NOT STARTED | |
+| Routing / multiple interfaces | IN PROGRESS | One active link. |
+| Socket API | TESTED | `socktest`. |
+| Firewalling / connection tracking | NOT STARTED | |
+| Congestion control / window scaling / retransmission | IN PROGRESS | Basic TCP; no modern CC. |
+| Fragmentation / MTU / PMTUD | IN PROGRESS | Basic path, not all cases tested. |
+| Network diagnostics | TESTED | `ping`, `nslookup`, `netstat`, `http`. |
+
+## 8. TLS and network security
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| TLS 1.3 and 1.2 | TESTED | record/key-schedule vectors; live HTTPS pages. |
+| Chain and hostname validation | TESTED | positive and negative X.509 tests. |
+| Expiry checking | TESTED | X.509 negative cases. |
+| Trust store | TESTED | built-in roots; no update mechanism. |
+| Secure random | TESTED | RDSEED/RDRAND mixed; TSC fallback is reported as not a CSPRNG. |
+| Cipher-suite selection | TESTED | AEAD suites only. |
+| Revocation (CRL/OCSP) | NOT STARTED | |
+| Certificate updates | NOT STARTED | |
+| No certificate bypass | TESTED | invalid chains fail the connection. |
+
+## 9. Desktop and graphics
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Window manager / compositor | TESTED | framebuffer compositor, dirty rectangles. |
+| Hardware-accelerated graphics | NOT STARTED | Software rendering only. |
+| Double buffering / damage tracking | TESTED | `docs/DESKTOP.md` measurements. |
+| Focus / stacking / z-order | TESTED | desktop self-test. |
+| Dragging | TESTED | |
+| Resizing from all edges/corners | TESTED | geometry self-test, clamp/min-size. |
+| Min/max, maximise/restore, minimise | TESTED | taskbar restore tested. |
+| Full-screen / workspaces | IN PROGRESS | Snap to half/whole; no virtual desktops. |
+| Taskbar / launcher / notifications | TESTED (partial) | launcher and taskbar; notifications are toasts, not a service. |
+| Context menus / clipboard / drag-and-drop | IN PROGRESS | Editor copy/paste; no system clipboard service. |
+| File dialogs / settings / display config | TESTED (subset) | Files and Settings apps; no mode setting. |
+| HiDPI / multi-monitor / accessibility | NOT STARTED | One framebuffer, 1× scaling. |
+| GOP / VESA framebuffer | TESTED | Multiboot framebuffer and Bochs VBE fallback. |
+| Intel / AMD / NVIDIA drivers | NOT STARTED | |
+| GPU memory / command submission / VSync | NOT STARTED | |
+
+## 10. Audio
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Intel HDA, codecs, USB audio | NOT STARTED | No audio subsystem at all. |
+| Playback/input, mixing, volume, device selection | NOT STARTED | |
+| Audio settings application | NOT STARTED | |
+
+## 11. Browser
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| JavaScript engine | NOT STARTED | The browser has no JS; this is the largest browser gap. |
+| HTML parsing / DOM / forms / tables | TESTED (subset) | `dom_selftest`, layout tests. |
+| CSS cascade, flex, grid, positioning | TESTED (subset) | `css_selftest`, `layout_selftest`. |
+| CSS variables/transitions/animations | IN PROGRESS | Some properties; no animation engine. |
+| PNG / JPEG / GIF / BMP | TESTED | `image_selftest`. |
+| WebP / SVG | NOT STARTED | |
+| Web fonts / fallback | NOT STARTED | Built-in bitmap font only. |
+| HTTP/1.1, redirects, POST, cookies, cache | TESTED (subset) | `net_http`, browser tests. |
+| HTTP/2 | NOT STARTED | |
+| Downloads / uploads / range requests | IN PROGRESS | Download path tested; uploads limited. |
+| CORS / same-origin policy | IN PROGRESS | Origin checks exist; not a complete SOP implementation. |
+| Tabs, back/forward, reload, find, zoom | TESTED | `browser_selftest`. |
+| Bookmarks, history, downloads UI | IN PROGRESS | Per-tab downloads; history/bookmarks not persisted. |
+| JS-dependent real websites | NOT STARTED | Cannot work without a JS engine. |
+| Compatibility test suite | IN PROGRESS | Parser/layout fixtures; no real-site matrix. |
+
+## 12. User space and applications
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| System-call ABI | TESTED | Linux ELF64, Darwin, Win32 shims. |
+| Standard C library | NOT STARTED | User programs are freestanding with raw syscalls. |
+| File/process/thread/socket/time APIs | IN PROGRESS | Syscalls exist; no libc wrappers, no `pthread`. |
+| Signals | IN PROGRESS | Fault signals only; no `sigaction` delivery. |
+| Pipes / pseudoterminals | IN PROGRESS | Shell pipes work; no pty. |
+| IPC / shared memory | NOT STARTED | |
+| Users / groups / permissions | NOT STARTED | Single root context. |
+| Dynamic linking / shared libraries | NOT STARTED | Static ELF only. |
+| Environment variables | NOT STARTED | Shell variables only. |
+| Linux ELF64 compatibility | TESTED (static) | `/bin/hello` and test payloads. |
+| Windows PE32+ / Mach-O / DEX | TESTED (toy payloads) | Import shims and a small DEX VM; no real applications. |
+| Package manager | IN PROGRESS | `app install/remove`, no dependencies, signatures, updates or rollback. |
+| Built-in apps independent of the shell | TESTED (subset) | Desktop apps run in the compositor; terminal is one app. |
+
+## 13. Reliability, performance and validation
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| Boot time / memory / repaint measurements | TESTED | `docs/BASELINE.md`, `docs/DESKTOP.md`. |
+| Context-switch, filesystem, network throughput | NOT STARTED | Not measured. |
+| Resource limits | NOT STARTED | |
+| Crash recovery / diagnostics | TESTED (subset) | process faults, stack canaries, restartable sections. |
+| Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs and `docs/BASELINE.md` procedures exist; no physical result is claimed. |
+| BIOS and UEFI CI | VERIFIED | `Release ISO` boots both. |
+| Multiple memory sizes / SMP VMs | IN PROGRESS | 256 MiB default; single vCPU (no AP startup). |
+| Sanitizers / static analysis | IN PROGRESS | host DOM test has an ASAN build; the kernel is not sanitised. |
+| Negative/fault-injection/concurrency suites | IN PROGRESS | Invalid-pointer and RWX tests; no fault injection. |
+
+## 14. Documentation and release quality
+
+| Requirement | Status | Evidence / gap |
+|---|---|---|
+| README / build / install / compatibility docs | TESTED | Keep in sync with this file; installer still absent. |
+| Architecture / syscall / driver / browser docs | TESTED | `docs/ARCHITECTURE.md` and per-subsystem pages. |
+| Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
+| Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
+| Release gated on passing tests | VERIFIED | `Release ISO` runs the suites before publishing. |
+| Current release | v1.1.2 | 1.1.2 is the last published ISO; this increment stays on `main` until its CI run passes. |
+
+## 15. Audits
+
+Independent AI audits are run with the repository's auditor and stored under
+`docs/audits/`. Scores are not targets: a category stays below 10/10 while a
+gap above remains. The latest report is the authority for the current scores.
+
+| Category | Latest score | Main reason |
+|---|---|---|
+| Kernel architecture | see latest audit | No SMP, no exec, cooperative-only kernel threads |
+| Scheduling/concurrency | see latest audit | Single CPU, round-robin, no priority |
+| Memory/isolation | see latest audit | No COW, no ASLR, eager allocation |
+| Security | see latest audit | SMAP off, no user/group model, no IOMMU |
+| Boot/firmware | see latest audit | No MSI, PIC/PIT rather than APIC/HPET |
+| Drivers | see latest audit | USB HID only, no mass storage, no GPU |
+| USB | see latest audit | No EHCI/hubs/hotplug |
+| Storage/filesystems | see latest audit | No partitions, no native writable FS, no installer |
+| Networking | see latest audit | No real Wi-Fi, no TCP6, no DHCPv6 |
+| Browser | see latest audit | No JavaScript, no WebP/SVG, subset CSS |
+| Graphics/desktop | see latest audit | Software rendering, one display |
+| Audio | see latest audit | Not implemented |
+| User space | see latest audit | No libc, no dynamic linking, no users |
+| Reliability | see latest audit | No fault injection, limited recovery |
+| Performance | see latest audit | Most numbers unmeasured |
+| Testing | see latest audit | No fuzzing, no sanitised kernel, single vCPU |
+| Documentation | see latest audit | Accurate but incomplete |
+| Completeness | see latest audit | Many NOT STARTED items above |
+
+## How this file is updated
+
+Every change that implements or verifies a requirement updates its row in the
+same commit and names the command or CI job that proves it. A row moves to
+VERIFIED only when that evidence is committed and reproducible; a row is never
+marked VERIFIED because the code compiles.

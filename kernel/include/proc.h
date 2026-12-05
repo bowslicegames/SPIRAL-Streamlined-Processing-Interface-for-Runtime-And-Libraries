@@ -22,6 +22,12 @@ typedef enum {
 
 #define MAX_PROCS 16
 
+/* Guard word stored immediately below each kernel stack.  A frame that grows
+ * past the 16 KiB stack has to overwrite it before it can reach another
+ * object, so the check in proc_activate()/proc_free_slot() catches the class
+ * of overflow the compiler canary cannot see (a frame larger than its slot). */
+#define PROC_KSTACK_GUARD 0x50524F434B535447ULL   /* "PROCSTKG" */
+
 typedef struct addrspace addrspace_t;
 
 typedef enum {
@@ -47,6 +53,7 @@ typedef struct proc {
     int pid;
     proc_state_t state;
     addrspace_t *as;
+    uint64_t kstack_guard;
     uint8_t kstack[16384] __attribute__((aligned(16)));
     uint8_t fpu[512] __attribute__((aligned(16)));
     regs_t tf;
@@ -92,6 +99,7 @@ typedef struct {
 
 void proc_init(void);
 int  proc_list(proc_info_t *out, int max);
+uint64_t proc_stack_guard_checks(void);
 void proc_reset(void);
 int  proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
               stream_t *in, stream_t *out, stream_t *err, const char *cmdline);

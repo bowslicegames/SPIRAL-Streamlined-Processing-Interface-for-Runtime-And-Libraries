@@ -239,9 +239,10 @@ editor use a few hundred KiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 80/80 checks in 150-200 ms of boot (including the kernel's own
+and reports 84/84 checks in 150-200 ms of boot (including the kernel's own
 W^X page permissions, SMEP, entropy quality, address-space reclamation, the
-ACPI processor list and the ticket spinlock), and
+ACPI processor list, the ticket spinlock, stack canaries and the kernel-thread
+wait queue), and
 `make test-net` (e1000) / `make test-net-rtl` (RTL8139) exercise DHCP, ping,
 outbound HTTP, the Linux socket ABI and the inbound HTTP server in one boot.
 The exact procedures and the things **not** verified (real VNC input, real touch
@@ -322,7 +323,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 80/80
+SELFTEST: PASS 84/84
 selftest: PASS
 ```
 

@@ -24,9 +24,14 @@ GRUB_LIB ?= /usr/lib/grub
 # The fw_cfg inbox is a different build (the code is compiled out otherwise),
 # so it gets its own object tree instead of silently reusing the stub.
 BUILD   := $(if $(APPS_TAR),build-fwcfg,build)
+# Stack canaries use a global guard because kernel mode has no TLS block;
+# stackprotect.c seeds it from the CPU generator after arch_init().
 CFLAGS  += -m64 -std=gnu11 -O2 -g \
            -ffreestanding -fno-builtin -fno-pic -fno-pie \
-           -fno-stack-protector -fno-asynchronous-unwind-tables \
+           -fstack-protector-strong \
+           -mstack-protector-guard=global \
+           -mstack-protector-guard-symbol=__stack_chk_guard \
+           -fno-asynchronous-unwind-tables \
            -fno-unwind-tables -mgeneral-regs-only -mno-red-zone \
            -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
            -I kernel/include -MMD -MP $(CFLAGS_EXTRA)
@@ -39,7 +44,10 @@ endif
 ASFLAGS := -m64 -g
 
 USER_CFLAGS := -m64 -O2 -g -ffreestanding -fno-builtin -nostdlib -static \
-               -fno-pie -no-pie -fno-stack-protector \
+               -fno-pie -no-pie \
+               -fstack-protector-strong \
+               -mstack-protector-guard=global \
+               -mstack-protector-guard-symbol=__stack_chk_guard \
                -fno-asynchronous-unwind-tables -mno-red-zone -Wall -Wextra
 
 KSRCS   := $(sort $(wildcard kernel/*.c))

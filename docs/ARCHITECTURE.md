@@ -270,7 +270,7 @@ and line editing with completion. 55 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 80 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 84 checks in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
@@ -284,7 +284,9 @@ state, the desktop's own framebuffer/taskbar/Files/editor/launcher/on-screen-
 keyboard checks, a preemptive fork pair that must interleave, a per-process
 FS-base check, fork descriptor inheritance, SIMD-register switching, blocking
 `wait4` with exit status, kernel W^X page permissions, SMEP, entropy quality,
-`munmap`/address-space reclamation, kernel-thread slot reuse, descriptor
+`munmap`/address-space reclamation, kernel-thread slot reuse and wait-queue
+join ordering, kernel stack canaries (a seeded global guard read by every
+protected frame), process kernel-stack bottom guards, descriptor
 offsets/`O_APPEND`/`getrandom` through `run /bin/fsio`, IPv6 loopback/
 link-local/global SLAAC + external ND/echo/UDP6, 802.11 scan/associate/data
 frames, USB HID translation/enumeration (report delivery when scripted
@@ -295,7 +297,7 @@ builder, the CSS parser/cascade, page layout (block/inline/flex/grid/table,
 images, forms, reflow), URL parsing/resolution, image decoders, browser tabs,
 find, zoom and coding, window-resize geometry, and a final heap consistency
 check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs spiral-vm with
-its test-exit port and `--usb-keys`, and checks for `SELFTEST: PASS 80/80`.
+its test-exit port and `--usb-keys`, and checks for `SELFTEST: PASS 84/84`.
 
 ## 10. Display, input and restartable sections
 

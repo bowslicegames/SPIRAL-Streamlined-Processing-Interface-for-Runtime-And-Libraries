@@ -21,6 +21,7 @@ typedef enum {
     KTHREAD_FREE = 0,
     KTHREAD_READY,
     KTHREAD_RUNNING,
+    KTHREAD_BLOCKED,   /* in kthread_join(), waiting for another thread */
     KTHREAD_DONE,
 } kthread_state_t;
 
@@ -33,6 +34,9 @@ int  kthread_count(void);
 void kthread_reset(void);
 bool kthread_selftest(void);
 bool kthread_reuse_selftest(void);
+bool kthread_completion_selftest(void);
+bool kthread_wait_selftest(void);
+uint64_t kthread_stack_guard_checks(void);
 
 /* Called by the assembly entry stub. */
 void kthread_body(kthread_fn fn, void *arg);

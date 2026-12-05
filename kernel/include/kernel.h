@@ -84,6 +84,14 @@ int  ksnprintf(char *buf, size_t cap, const char *fmt, ...);
 int  kprintf(const char *fmt, ...);
 void kpanic(const char *fmt, ...) __attribute__((noreturn));
 
+/* ------------------------------------------------------- stack canaries */
+/* The compiler reads this symbol directly (see stackprotect.c); the accessor
+ * exists so the self-test can prove a non-zero guard was installed. */
+extern uintptr_t __stack_chk_guard;
+void      stackprotect_init(void);
+bool      stackprotect_ready(void);
+uintptr_t stackprotect_guard(void);
+
 /* --------------------------------------------------------------- console */
 void console_init(void);
 void console_putc(char c);

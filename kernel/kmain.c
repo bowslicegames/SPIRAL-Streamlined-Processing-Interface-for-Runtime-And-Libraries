@@ -45,6 +45,7 @@ void kmain(uint32_t magic, uint32_t mbi) {
         kprintf("\033[1;33m[warn]\033[0m unrecognised boot magic %08x\n", magic);
 
     arch_init();
+    stackprotect_init();
     mm_init();
     /* The bootstrap map is RWX; the kernel enforces its own W^X before any
      * driver allocates memory or maps a device. */
@@ -68,6 +69,8 @@ void kmain(uint32_t magic, uint32_t mbi) {
     else
         kprintf("\033[1;33m[warn]\033[0m W^X: kernel page split incomplete, some 2 MiB pages stay RWX\n");
     kprintf("\033[32m[ ok ]\033[0m randomness: %s\n", arch_random_source());
+    kprintf("\033[32m[ ok ]\033[0m stack canaries: %s guard, every protected kernel frame\n",
+            stackprotect_ready() && stackprotect_guard() ? "seeded" : "MISSING");
     if (arch_cpu_count() > 0)
         kprintf("\033[32m[ ok ]\033[0m smp: %d CPU%s in MADT, CPUID APIC id %u (AP startup not implemented)\n",
                 arch_cpu_count(), arch_cpu_count() == 1 ? "" : "s",

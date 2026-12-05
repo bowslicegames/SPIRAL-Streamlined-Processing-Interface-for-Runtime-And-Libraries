@@ -394,9 +394,18 @@ int selftest_run(bool verbose) {
     st = proc_wait(-1, &wait_status, true);
     check(st == -ECHILD, "wait4 WNOHANG", "no child returns -ECHILD");
 
+    check(stackprotect_ready() && stackprotect_guard() != 0,
+          "stack protection: kernel canary",
+          "global guard seeded from the CPU generator");
     check(kthread_selftest(), "kernel threads", "two stacks yield, run and join");
     check(kthread_reuse_selftest(), "kernel threads: slot reuse",
           "3x KTHREAD_MAX sequential create/join");
+    check(kthread_completion_selftest(), "kernel threads: join ordering",
+          "join waits for the body; a reaped id is rejected");
+    check(kthread_wait_selftest(), "kernel threads: wait queue",
+          "a thread blocks on a READY target, wakes on exit, self-join fails");
+    check(proc_stack_guard_checks() > 0, "process stacks: bottom guards",
+          "checked on activation, exit and reap");
 
     st = capture("run /bin/yielddemo", out, sizeof out);
     /* The marker appears only if the child ran between the yield and the

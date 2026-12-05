@@ -29,6 +29,21 @@ static void user_space_activate(addrspace_t *as);
 static void proc_close_sockets(proc_t *p);
 static void proc_free_slot(proc_t *p);
 
+static uint64_t kstack_checks;
+
+/* Verify the guard word under a live process's kernel stack.  The compiler
+ * canary protects individual frames; this catches a frame or call chain that
+ * ran off the bottom of the 16 KiB stack entirely. */
+static void proc_check_kstack(proc_t *p) {
+    if (!p || p->state == PROC_FREE) return;
+    if (p->kstack_guard != (PROC_KSTACK_GUARD ^ (uint64_t)(uint32_t)p->pid))
+        kpanic("process %d (%s): kernel stack overflowed its bottom guard",
+               p->pid, p->name[0] ? p->name : "unnamed");
+    kstack_checks++;
+}
+
+uint64_t proc_stack_guard_checks(void) { return kstack_checks; }
+
 typedef struct { uint64_t va, pa; } umap_t;
 #define MAX_UMAPS 1024
 
@@ -563,6 +578,8 @@ static proc_t *proc_alloc(void) {
         proc_table[i].fpu[24] = 0x80; /* MXCSR 0x1F80 */
         proc_table[i].fpu[25] = 0x1F;
         proc_table[i].pid = next_pid++;
+        proc_table[i].kstack_guard =
+            PROC_KSTACK_GUARD ^ (uint64_t)(uint32_t)proc_table[i].pid;
         proc_table[i].state = PROC_READY;
         return &proc_table[i];
     }
@@ -590,6 +607,7 @@ static void proc_close_sockets(proc_t *p) {
 
 static void proc_activate(proc_t *p) {
     proc_t *prev = current_proc;
+    proc_check_kstack(p);
     if (prev && prev != p) arch_fpu_save(prev->fpu);
     current_proc = p;
     user_space_activate(p->as);
@@ -604,6 +622,7 @@ static void proc_activate(proc_t *p) {
 static void proc_finish_current(int code) __attribute__((noreturn));
 static void proc_finish_current(int code) {
     proc_t *p = current_proc;
+    proc_check_kstack(p);
     if (p) {
         p->exit_code = code;
         p->exited = true;
@@ -720,6 +739,7 @@ int proc_fork(void) {
 
 static void proc_free_slot(proc_t *p) {
     if (!p) return;
+    proc_check_kstack(p);
     proc_close_sockets(p);
     /* The slot is about to lose the pointer, so the address space has to be
      * released here; otherwise every reaped child leaked its page tables and
