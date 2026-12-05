@@ -25,7 +25,6 @@ typedef struct {
     uint32_t apic_id;
     uint64_t stack_top;
     uint64_t ipis;              /* IPIs this CPU has taken */
-    uint64_t started_ms;
     uint8_t  gdt[8 * 8] __attribute__((aligned(16)));
     uint8_t  tss[104] __attribute__((aligned(16)));
     uint8_t  stack[SMP_STACK_SIZE] __attribute__((aligned(16)));

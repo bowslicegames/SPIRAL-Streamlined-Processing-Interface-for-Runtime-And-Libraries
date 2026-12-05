@@ -29,7 +29,6 @@ typedef struct {
 static smp_cpu_t cpus[SMP_MAX_CPUS];
 static int ncpu;
 static volatile uint32_t *lapic;
-static uint64_t lapic_phys;
 
 static uint32_t lapic_read(uint32_t reg) {
     return lapic ? lapic[reg / 4] : 0;
@@ -45,7 +44,6 @@ static bool lapic_map(uint64_t phys) {
     void *p = paging_map(phys, PAGE_SIZE);
     if (!p) return false;
     lapic = (volatile uint32_t *)(uintptr_t)p;
-    lapic_phys = phys;
     return true;
 }
 
@@ -163,7 +161,6 @@ void smp_ap_main(int index) {
     tss_set_rsp0(c, c->stack_top);
     lapic_enable();
 
-    c->started_ms = arch_ticks_ms();
     __atomic_store_n(&c->online, true, __ATOMIC_RELEASE);
 
     for (;;) {
@@ -203,7 +200,6 @@ int smp_boot(void) {
     cpus[0].online = true;
     cpus[0].index = 0;
     cpus[0].apic_id = arch_lapic_id();
-    cpus[0].started_ms = arch_ticks_ms();
 
     if (listed <= 1) return ncpu;
 
@@ -221,8 +217,11 @@ int smp_boot(void) {
     copy_trampoline();
 
     tramp_data_t *td = (tramp_data_t *)(uintptr_t)SMP_TRAMP_DATA;
-    if (!paging_allow_exec(SMP_TRAMPOLINE, 0x2000))
-        kprintf("\033[1;33m[warn]\033[0m smp: cannot make the trampoline executable\n");
+    if (!paging_allow_exec(SMP_TRAMPOLINE, 0x2000)) {
+        kprintf("\033[1;33m[warn]\033[0m smp: cannot make the trampoline "
+                "executable, staying on one CPU\n");
+        return ncpu;
+    }
 
     for (int i = 1; i < listed && i < SMP_MAX_CPUS; i++) {
         smp_cpu_t *c = &cpus[i];

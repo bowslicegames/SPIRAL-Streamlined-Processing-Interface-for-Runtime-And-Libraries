@@ -34,7 +34,9 @@ make test-fwcfg           # the APPS_TAR host inbox
   three consecutive direct `build/spiral-vm -smp 4` runs printed the same,
   and a direct `-smp 2` run printed `2 of 2` and 95/95.  `make test-smp`
   rebuilds the image, so the result is not a stale-binary artefact.  The four-CPU run is KVM on the development host;
-  `.github/workflows/smp.yml` runs the same target under QEMU TCG.
+  `.github/workflows/smp.yml` is configured to run the same target under
+  QEMU TCG; that job has not been executed here, so QEMU AP startup is not
+  claimed as verified.
 * `2026-12-05`, commit `45c6692`, GitHub Actions run `47537165871`
   (`Release ISO`): the base self-test, 802.11 self-test, IPv6/network
   self-test, hybrid ISO build, and BIOS + UEFI/OVMF boots all succeeded (the

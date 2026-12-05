@@ -1912,10 +1912,10 @@ static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
      * supported feature set once for the whole VM, as QEMU does. */
     static struct {
         struct kvm_cpuid2 hdr;
-        struct kvm_cpuid_entry2 entries[160];
+        struct kvm_cpuid_entry2 entries[256];
     } cpuid;
     memset(&cpuid, 0, sizeof cpuid);
-    cpuid.hdr.nent = 160;
+    cpuid.hdr.nent = 256;
     if (ioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cpuid) < 0)
         die("KVM_GET_SUPPORTED_CPUID: %s", strerror(errno));
 
