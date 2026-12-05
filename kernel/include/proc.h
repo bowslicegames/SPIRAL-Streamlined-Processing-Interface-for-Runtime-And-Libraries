@@ -68,6 +68,13 @@ typedef struct proc {
     uint64_t fs_base;
     uint64_t gs_base;
     uint64_t user_syscall_rsp;
+    /* Credentials are per-process and inherited across fork/exec.  The
+     * initial context is root; a process can only lose privilege. */
+    uint32_t uid, euid, gid, egid;
+    /* Scheduling: smaller nice runs first.  wait_ticks is the aging credit
+     * that keeps a low-priority process from starving. */
+    int      nice;
+    uint64_t wait_ticks;
     kernel_ctx_t wait_ctx;
     uint64_t mmap_next;
     proc_fd_t fds[16];
@@ -79,6 +86,10 @@ typedef struct proc {
     bool completed;   /* persona finished synchronously (DEX VM) */
     char name[80];
     char cmdline[256];
+    /* Stable storage for argv after execve: the syscall's argument strings
+     * live on its kernel stack and cannot be pointed at after it returns. */
+    char argstore[8][128];
+    char *argv_store[9];
     char **argv;
     int argc;
     /* windows personality */
@@ -107,6 +118,16 @@ void proc_exit(int code) __attribute__((noreturn));
 void proc_timer_tick(regs_t *r);
 int  proc_fork(void);
 int  proc_wait(int pid, int *status, bool nohang);
+/* Replace the current image in place.  Returns 0 when the frame has been
+ * pointed at the new entry point; on failure the old image is untouched. */
+long proc_execve(const char *path, uint64_t uargv, uint64_t uenvp);
+int  proc_setuid(uint32_t uid);
+int  proc_setgid(uint32_t gid);
+int  proc_set_nice(int which, int who, int nice);
+int  proc_get_nice(int which, int who);
+bool proc_exec_selftest(void);
+bool sched_priority_selftest(void);
+bool cred_selftest(void);
 extern uint64_t syscall_saved_rip, syscall_saved_rsp;
 extern uint64_t syscall_saved_rbx, syscall_saved_rbp;
 extern uint64_t syscall_saved_r12, syscall_saved_r13, syscall_saved_r14, syscall_saved_r15;

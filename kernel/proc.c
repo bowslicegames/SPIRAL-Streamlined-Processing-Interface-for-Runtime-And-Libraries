@@ -31,6 +31,12 @@ static void proc_free_slot(proc_t *p);
 
 static uint64_t kstack_checks;
 
+/* Set by proc_execve() and consumed by syscall_dispatch_frame(): the syscall
+ * return frame must point at the new image, not at the instruction after the
+ * execve call in the image that no longer exists. */
+static bool exec_pending;
+static uint64_t exec_entry;
+
 /* Verify the guard word under a live process's kernel stack.  The compiler
  * canary protects individual frames; this catches a frame or call chain that
  * ran off the bottom of the 16 KiB stack entirely. */
@@ -586,13 +592,31 @@ static proc_t *proc_alloc(void) {
     return NULL;
 }
 
+/* Effective priority: the nice value improved by one level per 64 ticks a
+ * process has been ready without running, capped at 40 levels.  Without the
+ * aging term a busy high-priority process would starve every lower one. */
+static int proc_effective_priority(const proc_t *p) {
+    int aging = (int)(p->wait_ticks / 64);
+    if (aging > 40) aging = 40;
+    int eff = p->nice - aging;
+    if (eff < -20) eff = -20;
+    if (eff > 19) eff = 19;
+    return eff;
+}
+
+/* Highest priority first, round-robin among equals: the scan starts after the
+ * current process, so equal-priority processes take turns. */
 static proc_t *proc_next_ready(void) {
     int start = current_proc ? (int)(current_proc - proc_table) : -1;
+    proc_t *best = NULL;
+    int best_eff = 0;
     for (int n = 1; n <= MAX_PROCS; n++) {
         proc_t *p = &proc_table[(start + n + MAX_PROCS) % MAX_PROCS];
-        if (p->state == PROC_READY) return p;
+        if (p->state != PROC_READY) continue;
+        int eff = proc_effective_priority(p);
+        if (!best || eff < best_eff) { best = p; best_eff = eff; }
     }
-    return NULL;
+    return best;
 }
 
 static void proc_close_sockets(proc_t *p) {
@@ -608,6 +632,7 @@ static void proc_close_sockets(proc_t *p) {
 static void proc_activate(proc_t *p) {
     proc_t *prev = current_proc;
     proc_check_kstack(p);
+    p->wait_ticks = 0;      /* it is running now, so its aging credit is spent */
     if (prev && prev != p) arch_fpu_save(prev->fpu);
     current_proc = p;
     user_space_activate(p->as);
@@ -801,6 +826,11 @@ int proc_wait(int pid, int *status, bool nohang) {
 void proc_timer_tick(regs_t *r) {
     proc_t *p = current_proc;
     if (!p || p->state != PROC_RUNNING) return;
+    /* Age every runnable process that did not get the CPU this tick. */
+    for (int i = 0; i < MAX_PROCS; i++) {
+        proc_t *q = &proc_table[i];
+        if (q->state == PROC_READY && q->wait_ticks < 1000000) q->wait_ticks++;
+    }
     p->tf = *r;
     proc_t *next = proc_next_ready();
     if (!next) return;
@@ -810,6 +840,194 @@ void proc_timer_tick(regs_t *r) {
     *r = next->tf;
 }
 
+/* ------------------------------------------------------------ execve(2) */
+
+/* Copy a NUL-terminated user string, validating every byte as it goes. */
+static int exec_user_string(uint64_t ptr, char *dst, size_t cap) {
+    if (!ptr || !cap) return -EFAULT;
+    for (size_t i = 0; i + 1 < cap; i++) {
+        if (!user_range_ok(ptr + i, 1)) return -EFAULT;
+        char c = *(const volatile char *)(ptr + i);
+        dst[i] = c;
+        if (!c) return 0;
+    }
+    dst[cap - 1] = 0;
+    return -ENAMETOOLONG;
+}
+
+/* Replace the current image in place.  The fresh address space is built while
+ * the old one is still intact, so a failed load returns an error to the
+ * caller with its registers, descriptor table, cwd and pid unchanged. */
+long proc_execve(const char *path, uint64_t uargv, uint64_t uenvp) {
+    proc_t *p = current_proc;
+    if (!p) return -ENOSYS;
+    if (!path || !*path) return -ENOENT;
+    (void)uenvp;   /* environment variables are not part of the ABI yet */
+
+    fs_node *file = fs_resolve(p->cwd, path);
+    if (!file) return -ENOENT;
+    if (file->type != FS_FILE) return -EISDIR;
+    if (!fs_permitted(file, p->euid, p->egid, 1, p->euid == 0)) return -EACCES;
+    if (file->size < 4 || !file->data || memcmp(file->data, "\177ELF", 4))
+        return -8;   /* ENOEXEC: only ELF images have an in-place loader */
+
+    /* Copy argv before touching the address space: the pointers belong to
+     * the old image and must be read while it is still mapped. */
+    char argbuf[8][128];
+    char *kargv[9];
+    int argc = 0;
+    if (uargv) {
+        for (int i = 0; i < 8; i++) {
+            uint64_t slot = 0;
+            uint64_t at = uargv + (uint64_t)i * sizeof(uint64_t);
+            if (!user_range_ok(at, sizeof slot)) return -EFAULT;
+            memcpy(&slot, (const void *)at, sizeof slot);
+            if (!slot) break;
+            int rc = exec_user_string(slot, argbuf[i], sizeof argbuf[i]);
+            if (rc < 0) return rc;
+            kargv[i] = argbuf[i];
+            argc++;
+        }
+        kargv[argc] = NULL;
+    }
+
+    addrspace_t *old_as = p->as;
+    addrspace_t *new_as = user_space_create();
+    if (!new_as) return -ENOMEM;
+
+    char old_name[sizeof p->name];
+    memcpy(old_name, p->name, sizeof p->name);
+    uint64_t old_entry = p->entry, old_rsp = p->user_rsp;
+    uint64_t old_brk_start = p->brk_start, old_brk = p->brk;
+    uint64_t old_mmap = p->mmap_next;
+    uint64_t old_ibase = p->image_base, old_isize = p->image_size;
+    int old_argc = p->argc;
+    char **old_argv = p->argv;
+    persona_t old_persona = p->persona;
+
+    p->as = new_as;
+    user_space_activate(new_as);
+    p->argc = argc;
+    p->argv = kargv;
+    p->persona = PERSONA_LINUX;
+    const char *base = strrchr(path, '/');
+    strncpy(p->name, base ? base + 1 : path, sizeof p->name - 1);
+    p->name[sizeof p->name - 1] = 0;
+
+    char errbuf[128];
+    int rc = elf_load(file, p, errbuf, sizeof errbuf);
+    if (rc < 0) {
+        user_space_activate(old_as);
+        p->as = old_as;
+        memcpy(p->name, old_name, sizeof p->name);
+        p->entry = old_entry;
+        p->user_rsp = old_rsp;
+        p->brk_start = old_brk_start;
+        p->brk = old_brk;
+        p->mmap_next = old_mmap;
+        p->image_base = old_ibase;
+        p->image_size = old_isize;
+        p->argc = old_argc;
+        p->argv = old_argv;
+        p->persona = old_persona;
+        user_space_destroy(new_as);
+        return rc;
+    }
+
+    /* Success: the old image is unreachable from here on. */
+    user_space_destroy(old_as);
+    p->fs_base = 0;
+    p->gs_base = 0;
+    wrmsr(0xC0000100, 0);
+    wrmsr(0xC0000101, 0);
+    p->user_syscall_rsp = p->user_rsp;
+    p->start_cycles = cpu_rdtsc();
+
+    /* kargv points into this frame, which is about to disappear.  Move the
+     * strings into the process slot and point argv at that storage; fork()
+     * and the shell read argv long after execve returns. */
+    p->argc = argc;
+    for (int i = 0; i < argc; i++) {
+        strncpy(p->argstore[i], argbuf[i], sizeof p->argstore[i] - 1);
+        p->argstore[i][sizeof p->argstore[i] - 1] = 0;
+        p->argv_store[i] = p->argstore[i];
+    }
+    p->argv_store[argc] = NULL;
+    p->argv = p->argv_store;
+    p->cmdline[0] = 0;
+    size_t used = 0;
+    for (int i = 0; i < argc && used < sizeof p->cmdline - 1; i++) {
+        int w = ksnprintf(p->cmdline + used, sizeof p->cmdline - used,
+                          "%s%s", i ? " " : "", p->argv_store[i]);
+        if (w > 0) used += (size_t)w;
+    }
+
+    exec_entry = p->entry;
+    exec_pending = true;
+    return 0;
+}
+
+/* ------------------------------------------------------- credentials */
+
+int proc_setuid(uint32_t uid) {
+    proc_t *p = current_proc;
+    if (!p) return -ENOSYS;
+    if (p->euid == 0) {
+        p->uid = p->euid = uid;
+        return 0;
+    }
+    if (uid == p->uid || uid == p->euid) {
+        p->euid = uid;
+        return 0;
+    }
+    return -1;   /* EPERM: an unprivileged process cannot gain another id */
+}
+
+int proc_setgid(uint32_t gid) {
+    proc_t *p = current_proc;
+    if (!p) return -ENOSYS;
+    if (p->euid == 0) {
+        p->gid = p->egid = gid;
+        return 0;
+    }
+    if (gid == p->gid || gid == p->egid) {
+        p->egid = gid;
+        return 0;
+    }
+    return -1;
+}
+
+/* ------------------------------------------------------------ priority */
+
+static proc_t *proc_by_pid(int pid) {
+    if (pid == 0) return current_proc;
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].state != PROC_FREE && proc_table[i].pid == pid)
+            return &proc_table[i];
+    }
+    return NULL;
+}
+
+int proc_set_nice(int which, int who, int nice) {
+    if (which != 0) return -EINVAL;          /* only PRIO_PROCESS is modelled */
+    proc_t *p = proc_by_pid(who);
+    if (!p) return -3;                        /* ESRCH */
+    /* Unprivileged callers may only lower their priority (raise nice). */
+    if (current_proc && current_proc->euid != 0 && nice < p->nice) return -1;
+    if (nice < -20) nice = -20;
+    if (nice > 19) nice = 19;
+    p->nice = nice;
+    return 0;
+}
+
+int proc_get_nice(int which, int who) {
+    if (which != 0) return -EINVAL;
+    proc_t *p = proc_by_pid(who);
+    if (!p) return -3;
+    /* getpriority(2) returns 20 - nice so the Unix range is 1..40. */
+    return 20 - p->nice;
+}
+
 int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
              stream_t *in, stream_t *out, stream_t *err, const char *cmdline) {
     ident_t id;
@@ -817,6 +1035,7 @@ int proc_run(fs_node *file, int argc, char **argv, fs_node *cwd,
     int rc;
 
     if (!file || file->type != FS_FILE) return -ENOENT;
+    if (!fs_permitted(file, 0, 0, 1, true)) return -EACCES;
     identify_file(file, &id);
     proc_reset();
 
@@ -1004,6 +1223,18 @@ void syscall_dispatch_frame(scframe_t *f, uint64_t user_rsp) {
     syscall_saved_r10 = f->r10;
 
     long ret = syscall_exec(f->nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    if (exec_pending) {
+        /* The image was replaced: return to its entry point with a clean
+         * register state and the stack proc_execve() built for it. */
+        exec_pending = false;
+        f->r15 = f->r14 = f->r13 = f->r12 = 0;
+        f->rbp = f->rbx = f->r10 = f->r9 = f->r8 = 0;
+        f->rdx = f->rsi = f->rdi = 0;
+        f->rip = exec_entry;
+        f->rflags = 0x202;
+        f->nr = 0;
+        return;
+    }
     f->nr = (uint64_t)ret;
     if (syscall_take_yield())
         syscall_yield(f, user_rsp);
@@ -1024,9 +1255,135 @@ long syscall_exec(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     }
 }
 
-/* ---------------------------------------------------------------- stubs */
-/* Implemented by the exec / scheduling / credentials work.  The self-test
- * wiring exists first so each feature is exercised by `make test`. */
-__attribute__((weak)) bool proc_exec_selftest(void) { return false; }
-__attribute__((weak)) bool sched_priority_selftest(void) { return false; }
-__attribute__((weak)) bool cred_selftest(void) { return false; }
+/* ------------------------------------------------------------ selftests */
+
+/* Run a test payload with its output captured in a pipe.  proc_run resets the
+ * process table, so this is only valid from the kernel context (self-test or
+ * a shell builtin), never from inside a running program. */
+static bool run_capture(fs_node *file, const char *cmdline,
+                        char *buf, size_t cap, int *status) {
+    pipe_t *pp = pipe_new(65536);
+    if (!pp) return false;
+    stream_t *out = stream_for_pipe(pp);
+    if (!out) { pipe_free(pp); return false; }
+    int rc = proc_run(file, 0, NULL, fs_root(), stream_null(), out, out, cmdline);
+    size_t n = pipe_len(pp);
+    if (n >= cap) n = cap - 1;
+    pipe_read(pp, buf, n);
+    buf[n] = 0;
+    kfree(out);
+    pipe_free(pp);
+    if (status) *status = rc;
+    return true;
+}
+
+/* execve must replace the image in place: the marker before the call is
+ * visible, the program after it runs with the argv we passed, the failing
+ * exec leaves the caller alive with the same pid, and the instruction after
+ * the successful call is never reached. */
+bool proc_exec_selftest(void) {
+    fs_node *f = fs_lookup("/bin/exectest");
+    if (!f) return false;
+    char out[8192];
+    int status = -1;
+    if (!run_capture(f, "exectest", out, sizeof out, &status)) return false;
+    bool ok = status == 0;
+    ok = ok && strstr(out, "EXEC-BEFORE") != NULL;
+    ok = ok && strstr(out, "EXEC-ENOENT") != NULL;
+    ok = ok && strstr(out, "EXEC-PID-KEPT") != NULL;
+    ok = ok && strstr(out, "Linux ELF64") != NULL;
+    ok = ok && strstr(out, "argc=2") != NULL;
+    ok = ok && strstr(out, "argv[0]=execed-name") != NULL;
+    ok = ok && strstr(out, "EXEC-FAILED") == NULL;
+    return ok;
+}
+
+/* Drive the real scheduler table: three runnable processes with different
+ * nice values must be selected high-to-low, and a process that has waited
+ * long enough must overtake a higher-priority one instead of starving. */
+bool sched_priority_selftest(void) {
+    proc_reset();
+    current_proc = NULL;
+    proc_t *lo = proc_alloc();
+    proc_t *hi = proc_alloc();
+    proc_t *mid = proc_alloc();
+    if (!lo || !hi || !mid) { proc_reset(); return false; }
+    lo->nice = 10;
+    hi->nice = -5;
+    mid->nice = 0;
+
+    bool ok = proc_next_ready() == hi;
+    current_proc = hi;
+    hi->state = PROC_RUNNING;
+    ok = ok && proc_next_ready() == mid;
+    current_proc = mid;
+    mid->state = PROC_RUNNING;
+    ok = ok && proc_next_ready() == lo;
+
+    /* Equal priority must round-robin rather than always pick the same one. */
+    current_proc = NULL;
+    lo->state = mid->state = PROC_READY;
+    lo->nice = mid->nice = 0;
+    proc_t *first = proc_next_ready();
+    current_proc = first;
+    first->state = PROC_RUNNING;
+    proc_t *second = proc_next_ready();
+    ok = ok && first && second && first != second;
+
+    /* Aging: a low-priority process that has waited 64*40 ticks wins. */
+    current_proc = NULL;
+    first->state = second->state = PROC_READY;
+    first->nice = 19;
+    first->wait_ticks = 64 * 40;
+    second->nice = -20;
+    second->wait_ticks = 0;
+    ok = ok && proc_next_ready() == first;
+
+    /* ...and after it runs, the credit is spent and the other wins again. */
+    current_proc = first;
+    first->state = PROC_RUNNING;
+    first->wait_ticks = 0;
+    ok = ok && proc_next_ready() == second;
+
+    proc_reset();
+    return ok;
+}
+
+/* Credentials: the starting context is root, an unprivileged process cannot
+ * regain uid 0, mode bits are enforced on open, and world-readable files stay
+ * readable after the drop.  The user half is /bin/credtest. */
+bool cred_selftest(void) {
+    fs_mkdir_p("/tmp");
+    fs_node *secret = NULL;
+    if (fs_create("/tmp/secret", &secret) < 0 || !secret) return false;
+    secret->mode = 0600;
+    secret->uid = 0;
+    secret->gid = 0;
+    fs_write(secret, 0, "classified\n", 11);
+
+    fs_node *world = NULL;
+    if (fs_create("/tmp/world", &world) < 0 || !world) { fs_unlink("/tmp/secret"); return false; }
+    world->mode = 0644;
+    world->uid = 0;
+    world->gid = 0;
+    fs_write(world, 0, "public\n", 7);
+
+    bool perms = fs_permitted(secret, 0, 0, 6, true) &&
+                 !fs_permitted(secret, 1000, 1000, 4, false) &&
+                 !fs_permitted(secret, 1000, 1000, 2, false) &&
+                 fs_permitted(world, 1000, 1000, 4, false) &&
+                 !fs_permitted(world, 1000, 1000, 2, false);
+
+    fs_node *f = fs_lookup("/bin/credtest");
+    char out[4096];
+    int status = -1;
+    bool ran = f && run_capture(f, "credtest", out, sizeof out, &status);
+    bool ok = perms && ran && status == 0 &&
+              strstr(out, "CRED-ROOT") != NULL &&
+              strstr(out, "CRED-OK") != NULL &&
+              strstr(out, "CRED-FAIL") == NULL;
+
+    fs_unlink("/tmp/secret");
+    fs_unlink("/tmp/world");
+    return ok;
+}
