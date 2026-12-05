@@ -153,7 +153,10 @@ static void fill_stat(uint8_t *st, fs_node *n) {
     if (!n) return;
     *(uint64_t *)(st + 8) = n->inode;
     *(uint64_t *)(st + 16) = n->type == FS_DIR ? 2 : 1;
-    *(uint32_t *)(st + 24) = (n->type == FS_DIR ? 0040755u : 0100644u);
+    *(uint32_t *)(st + 24) = (n->type == FS_DIR ? 0040000u : 0100000u) |
+                            (n->mode & 07777u);
+    *(uint32_t *)(st + 28) = n->uid;
+    *(uint32_t *)(st + 32) = n->gid;
     *(uint64_t *)(st + 48) = n->size;
     *(uint64_t *)(st + 56) = 4096;
     *(uint64_t *)(st + 64) = (n->size + 511) / 512;
@@ -305,15 +308,14 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         }
         return total;
     }
-    case 21: { /* access */
+    case 21: { /* access: checked against the real uid, as Linux does */
         char path[256];
         if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
         fs_node *n = fs_resolve(p->cwd, path);
         if (!n) return -ENOENT;
-        /* One uid (root) owns everything, so the execute bit is the only mode
-         * that still distinguishes files. */
-        if ((a1 & 1) && n->type == FS_FILE && !(n->mode & 0111)) return -EACCES;
-        return 0;
+        if ((a1 & 7) == 0) return 0;   /* F_OK */
+        return fs_permitted(n, p->uid, p->gid, (int)(a1 & 7), p->uid == 0)
+               ? 0 : -EACCES;
     }
     case 24: yield_pending = true; return 0; /* sched_yield */
     case 35: { /* nanosleep */
@@ -324,6 +326,39 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return 0;
     }
     case 39: return p->pid;
+    case 59: { /* execve */
+        char path[256];
+        if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
+        return proc_execve(path, a1, a2);
+    }
+    case 90: { /* chmod */
+        char path[256];
+        if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
+        fs_node *n = fs_resolve(p->cwd, path);
+        if (!n) return -ENOENT;
+        if (p->euid != 0 && p->euid != n->uid) return -1;  /* EPERM */
+        return fs_chmod(n, (uint32_t)a1);
+    }
+    case 91: { /* fchmod */
+        fs_node *n = fd_lookup((int)a0, NULL);
+        if (!n) return -EBADF;
+        if (p->euid != 0 && p->euid != n->uid) return -1;
+        return fs_chmod(n, (uint32_t)a1);
+    }
+    case 92: { /* chown: root only */
+        if (p->euid != 0) return -1;
+        char path[256];
+        if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
+        fs_node *n = fs_resolve(p->cwd, path);
+        if (!n) return -ENOENT;
+        return fs_chown(n, (uint32_t)a1, (uint32_t)a2);
+    }
+    case 93: { /* fchown: root only */
+        if (p->euid != 0) return -1;
+        fs_node *n = fd_lookup((int)a0, NULL);
+        if (!n) return -EBADF;
+        return fs_chown(n, (uint32_t)a1, (uint32_t)a2);
+    }
     case 57: return proc_fork(); /* fork */
     case 60:
     case 231:
@@ -360,8 +395,14 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         p->cwd = d;
         return 0;
     }
-    case 102: case 107: return 0; /* uid / euid */
-    case 104: case 108: return 0; /* gid / egid */
+    case 102: return p->uid;                       /* getuid  */
+    case 107: return p->euid;                      /* geteuid */
+    case 104: return p->gid;                       /* getgid  */
+    case 108: return p->egid;                      /* getegid */
+    case 105: return proc_setuid((uint32_t)a0);    /* setuid  */
+    case 106: return proc_setgid((uint32_t)a0);    /* setgid  */
+    case 140: return proc_get_nice(0, (int)a0);    /* getpriority */
+    case 141: return proc_set_nice(0, (int)a1, (int)a2); /* setpriority */
     case 110: return p->parent ? p->parent->pid : 0;   /* ppid */
     case 158: { /* arch_prctl */
         if (a0 == 0x1002) {
@@ -388,15 +429,24 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 257: { /* openat */
         char path[256];
         if (copy_user_string(a1, path, sizeof path) < 0) return -EFAULT;
+        bool created = false;
         fs_node *n = fs_resolve(p->cwd, path);
         if (!n) {
             if (!(a2 & 0100)) return -ENOENT;
             int rc = fs_create_at(p->cwd, path, &n);
             if (rc < 0) return rc;
+            created = true;
         } else if (n->type == FS_DIR) {
             return -EISDIR;
-        } else if (a2 & 01000) {
-            fs_truncate(n);
+        } else {
+            int need = (a2 & 3) == 0 ? 4 : ((a2 & 3) == 1 ? 2 : 6);
+            if (!fs_permitted(n, p->euid, p->egid, need, p->euid == 0))
+                return -EACCES;
+            if (a2 & 01000) fs_truncate(n);
+        }
+        if (created) {           /* a file created by a user belongs to it */
+            n->uid = p->euid;
+            n->gid = p->egid;
         }
         {
             int fd = fd_alloc(n, (int)a2);
@@ -525,15 +575,24 @@ long linux_syscall(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case 2: { /* legacy open */
         char path[256];
         if (copy_user_string(a0, path, sizeof path) < 0) return -EFAULT;
+        bool created = false;
         fs_node *n = fs_resolve(p->cwd, path);
         if (!n) {
             if (!(a1 & 0100)) return -ENOENT;
             int rc = fs_create_at(p->cwd, path, &n);
             if (rc < 0) return rc;
+            created = true;
         } else if (n->type == FS_DIR) {
             return -EISDIR;
-        } else if (a1 & 01000) {
-            fs_truncate(n);
+        } else {
+            int need = (a1 & 3) == 0 ? 4 : ((a1 & 3) == 1 ? 2 : 6);
+            if (!fs_permitted(n, p->euid, p->egid, need, p->euid == 0))
+                return -EACCES;
+            if (a1 & 01000) fs_truncate(n);
+        }
+        if (created) {
+            n->uid = p->euid;
+            n->gid = p->egid;
         }
         {
             int fd = fd_alloc(n, (int)a1);

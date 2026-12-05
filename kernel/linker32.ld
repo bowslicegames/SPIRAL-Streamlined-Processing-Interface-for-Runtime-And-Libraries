@@ -60,5 +60,9 @@ SECTIONS
         *(.eh_frame .eh_frame_hdr)
     }
 
-    ASSERT(_stage1_end < 0x00200000, "stage 1 must stay inside the low 2 MiB identity map")
+    /* boot32.S maps two 2 MiB pages at 0..4 MiB, so the stage-1 image and
+     * its bss have the whole 1..4 MiB window, not just 1..2 MiB.  The
+     * embedded kernel blob grows with the kernel, and the old 2 MiB limit
+     * started rejecting images that the loader maps perfectly well. */
+    ASSERT(_stage1_end < 0x00400000, "stage 1 must stay inside the low 4 MiB identity map")
 }

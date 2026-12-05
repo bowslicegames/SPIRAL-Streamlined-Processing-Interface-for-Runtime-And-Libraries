@@ -227,6 +227,36 @@ int fs_unlink_at(fs_node *cwd, const char *path) {
     return -ENOENT;
 }
 
+bool fs_permitted(const fs_node *n, uint32_t uid, uint32_t gid, int want, bool root) {
+    if (!n) return false;
+    if (root) {
+        /* Even root may not execute a file that has no execute bit at all. */
+        if ((want & 1) && !(n->mode & 0111)) return false;
+        return true;
+    }
+    uint32_t bits;
+    if (uid == n->uid) bits = (n->mode >> 6) & 7;
+    else if (gid == n->gid) bits = (n->mode >> 3) & 7;
+    else bits = n->mode & 7;
+    return (bits & (uint32_t)want) == (uint32_t)want;
+}
+
+int fs_chmod(fs_node *n, uint32_t mode) {
+    if (!n) return -ENOENT;
+    n->mode = mode & 07777;
+    changes++;
+    return 0;
+}
+
+/* uid/gid of (uint32_t)-1 means "leave unchanged", as chown(2) does. */
+int fs_chown(fs_node *n, uint32_t uid, uint32_t gid) {
+    if (!n) return -ENOENT;
+    if (uid != 0xFFFFFFFFu) n->uid = uid;
+    if (gid != 0xFFFFFFFFu) n->gid = gid;
+    changes++;
+    return 0;
+}
+
 int fs_unlink(const char *path) { return fs_unlink_at(root, path); }
 
 /* Copy one file to a new name.  The caller owns both paths; the destination
@@ -237,6 +267,8 @@ int fs_copy_file(const char *from, const char *to) {
     fs_node *out = NULL;
     if (fs_create(to, &out) < 0 || !out) return -1;
     out->mode = src->mode;
+    out->uid = src->uid;
+    out->gid = src->gid;
     static uint8_t buf[1024];
     size_t off = 0;
     while (off < src->size) {

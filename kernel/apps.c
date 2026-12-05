@@ -238,6 +238,11 @@ int apps_install(const char *path, stream_t *out, stream_t *err) {
             return 1;
         }
         fs_truncate(dst);
+        /* Installed packages keep the source's mode (binaries are 0755); the
+         * kernel now enforces the execute bit when it loads an image. */
+        dst->mode = src->mode;
+        dst->uid = src->uid;
+        dst->gid = src->gid;
         uint8_t chunk[4096];
         size_t off = 0;
         while (off < src->size) {
