@@ -39,7 +39,6 @@ SECTIONS
 
     .data : ALIGN(16) {
         *(.data .data.*)
-        *(.kernel64)
     } :stage1_data
 
     /* Boot-information copies are NOBITS and belong with the writable data. */
@@ -52,6 +51,19 @@ SECTIONS
         *(.bss .bss.*)
     } :stage1_data
 
+    /* Everything the running stage 1 still touches after paging is enabled
+     * (its stack, page tables, GDT and the multiboot copies) must be inside
+     * the low 2 MiB identity map. */
+    _stage1_ram_end = .;
+
+    /* The 64-bit kernel blob is only read by the copy loop, which runs with
+     * paging off, so it may extend past the identity map.  Keeping it last
+     * lets the kernel grow without moving the live stage-1 data out of the
+     * mapped window. */
+    .kernel64 : ALIGN(16) {
+        *(.kernel64)
+    } :stage1_data
+
     _stage1_end = .;
 
     /DISCARD/ : {
@@ -60,5 +72,5 @@ SECTIONS
         *(.eh_frame .eh_frame_hdr)
     }
 
-    ASSERT(_stage1_end < 0x00200000, "stage 1 must stay inside the low 2 MiB identity map")
+    ASSERT(_stage1_ram_end < 0x00200000, "stage 1 runtime data must stay inside the low 2 MiB identity map")
 }
