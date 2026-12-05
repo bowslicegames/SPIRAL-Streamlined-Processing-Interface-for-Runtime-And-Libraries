@@ -49,7 +49,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
-| Reproducible v1.1.2 baseline | VERIFIED | Local KVM and CI run `47537165871`: `SELFTEST: PASS 87/87` (80/80 at v1.1.2), ~200 ms. |
+| Reproducible v1.1.2 baseline | VERIFIED | CI run `47537165871`'s base step passed; the local run of the same commit printed `SELFTEST: PASS 87/87` (80/80 at v1.1.2), ~200 ms. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
@@ -100,6 +100,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | SMAP | NOT STARTED | Deliberately off until every user copy has STAC/CLAC. |
 | ASLR | NOT STARTED | Fixed user base and stack top. |
 | Stack protection | VERIFIED | `-fstack-protector-strong` + global canary seeded at the top of `kmain()`; `scripts/test.sh` asserts 299 kernel and 2 user call sites; per-proc/thread bottom guards; CI run `47537165871`. |
+| Kernel canary panic path | IMPLEMENTED (unexercised) | `__stack_chk_fail()` calls `kpanic()`; deliberately corrupting a kernel frame would halt the suite, so only the user half (`/bin/smash`) is exercised end to end. |
 | Canary failure path | VERIFIED | `/bin/smash` deliberately overruns a 16-byte buffer: the user epilogue reports `stack smashing detected` and exits 139; run by `make test`. |
 | Page-fault handling | TESTED | User faults are isolated; kernel faults panic. |
 | Allocation-failure handling | IN PROGRESS | Checked in the main paths; not fault-injected everywhere. |
@@ -292,10 +293,11 @@ make test-fwcfg           # the APPS_TAR host inbox
 Independent AI audits are run with the repository's auditor and stored under
 `docs/audits/`. Scores are not targets: a category stays below 10/10 while a
 gap above remains. The latest stored report is
-[audit 2](audits/2026-12-05-audit-2.md); [audit 1](audits/2026-12-05-audit-1.md)
-and its resolution are also in the tree. Scores below are from audit 2. A
-third audit is run after the join-context fix; its report is added when it
-finishes.
+[audit 3](audits/2026-12-05-audit-3.md); [audit 1](audits/2026-12-05-audit-1.md)
+and [audit 2](audits/2026-12-05-audit-2.md) are also in the tree. Scores below
+are from audit 3; it found no new correctness defect in the join-context fix
+and explicitly said another correctness pass on this increment was not
+worthwhile.
 
 | Category | Latest score | Main reason |
 |---|---|---|
