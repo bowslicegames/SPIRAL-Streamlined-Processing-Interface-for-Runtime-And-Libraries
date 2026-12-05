@@ -28,7 +28,7 @@ fi
 
 case "$machine" in
 spiral-vm)
-    make vmm >/dev/null
+    make vmm >/dev/null || { echo "FAIL: cannot build spiral-vm" >&2; exit 1; }
     timeout 180 build/spiral-vm -kernel "$BUILD_DIR/spiral.elf" -smp "$CPUS" \
         -m 512M -display none -serial stdio --usb-keys --timeout 120 > "$LOG" 2>&1
     ;;

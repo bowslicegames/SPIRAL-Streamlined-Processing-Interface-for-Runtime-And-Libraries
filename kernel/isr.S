@@ -180,6 +180,10 @@ arch_resume:
 /* --------------------------------------------------------- stub table */
 .section .rodata
 .align 8
+.global isr_spurious
+isr_spurious:
+    iretq
+
 .global isr_stub_table
 isr_stub_table:
     .quad isr_0,  isr_1,  isr_2,  isr_3,  isr_4,  isr_5,  isr_6,  isr_7

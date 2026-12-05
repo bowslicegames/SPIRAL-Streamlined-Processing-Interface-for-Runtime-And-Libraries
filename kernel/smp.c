@@ -23,7 +23,6 @@ typedef struct {
     uint64_t stack;      /* 0x08: top of this AP's kernel stack      */
     uint64_t index;      /* 0x10: CPU index passed in edi            */
     uint64_t entry;      /* 0x18: C entry, called through ebx/rax    */
-    uint64_t apic_id;    /* 0x20: expected APIC id                   */
 } tramp_data_t;
 
 
@@ -69,7 +68,9 @@ static void lapic_wait_idle(void) {
 static void lapic_send_init(uint32_t apic_id) {
     lapic_wait_idle();
     lapic_write(APIC_ICR_HIGH, apic_id << 24);
-    lapic_write(APIC_ICR_LOW, 0x00004500);  /* INIT, level assert */
+    lapic_write(APIC_ICR_LOW, 0x0000C500);  /* INIT, level assert */
+    lapic_wait_idle();
+    lapic_write(APIC_ICR_LOW, 0x00008500);  /* INIT, level de-assert */
     lapic_wait_idle();
 }
 
@@ -142,6 +143,20 @@ void smp_ap_main(int index) {
     } __attribute__((packed)) gdtr = { (uint16_t)(sizeof c->gdt - 1),
                                        (uint64_t)(uintptr_t)c->gdt };
     arch_load_gdt(&gdtr);
+    /* CS still selects the trampoline GDT's 64-bit entry (0x18), which in
+     * this per-CPU GDT is user data.  Reload CS and the data segments from
+     * the new table before taking any interrupt. */
+    __asm__ volatile(
+        "pushq $0x08\n\t"
+        "leaq 1f(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n\t"
+        "1:\n\t"
+        "movw $0x10, %%ax\n\t"
+        "movw %%ax, %%ds\n\t"
+        "movw %%ax, %%es\n\t"
+        "movw %%ax, %%ss\n\t"
+        ::: "rax", "memory");
     __asm__ volatile("ltr %0" ::"r"((uint16_t)0x28));
 
     arch_load_idt();
@@ -221,7 +236,6 @@ int smp_boot(void) {
         td->stack = c->stack_top;
         td->index = (uint64_t)i;
         td->entry = (uint64_t)(uintptr_t)smp_ap_main;
-        td->apic_id = c->apic_id;
         __asm__ volatile("mfence" ::: "memory");
 
         lapic_send_init(c->apic_id);

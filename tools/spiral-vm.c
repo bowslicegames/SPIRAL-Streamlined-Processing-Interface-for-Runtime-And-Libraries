@@ -1796,22 +1796,7 @@ static void kvm_ioctl(int fd, unsigned long req, void *arg, const char *what) {
  * with paging off, the boot magic in EAX and the information pointer in EBX.
  * --check-kvm goes through this same function, so it enters exactly the state
  * a real boot enters.  Returns -1 with errno set on failure. */
-static int program_entry_state(int kfd, int vcpu, uint32_t entry,
-                               uint32_t mb2_addr) {
-    /* Use the host CPU's supported CPUID, so long mode, NX, APIC and FXSAVE
-     * are exactly the features the host offers. */
-    {
-        size_t size = sizeof(struct kvm_cpuid2) +
-                      256 * sizeof(struct kvm_cpuid_entry2);
-        struct kvm_cpuid2 *cpuid = xmalloc(size);
-        int rc;
-        cpuid->nent = 256;
-        rc = ioctl(kfd, KVM_GET_SUPPORTED_CPUID, cpuid);
-        if (rc == 0) rc = ioctl(vcpu, KVM_SET_CPUID2, cpuid);
-        free(cpuid);
-        if (rc < 0) return -1;
-    }
-
+static int program_entry_state(int vcpu, uint32_t entry, uint32_t mb2_addr) {
     struct kvm_sregs sregs;
     memset(&sregs, 0, sizeof sregs);
     if (ioctl(vcpu, KVM_GET_SREGS, &sregs) < 0) return -1;
@@ -1963,7 +1948,7 @@ static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
     }
     /* Only the boot CPU is programmed.  The APs stay in their reset state and
      * KVM's in-kernel local APIC starts them when the guest sends INIT/SIPI. */
-    if (program_entry_state(kvm_fd, vcpu_tab[0].fd, entry, mb2_addr) < 0)
+    if (program_entry_state(vcpu_tab[0].fd, entry, mb2_addr) < 0)
         die("cannot program the guest entry state: %s", strerror(errno));
 }
 
@@ -2110,7 +2095,17 @@ static int kvm_check(void) {
                 vcpu, 0);
     if (runp == MAP_FAILED) goto done;
 
-    if (program_entry_state(kfd, vcpu, PROBE_ADDR, MB2_ADDR) < 0) goto done;
+    {
+        size_t csize = sizeof(struct kvm_cpuid2) +
+                       256 * sizeof(struct kvm_cpuid_entry2);
+        struct kvm_cpuid2 *cpuid = xmalloc(csize);
+        cpuid->nent = 256;
+        int crc = ioctl(kfd, KVM_GET_SUPPORTED_CPUID, cpuid);
+        if (crc == 0) crc = ioctl(vcpu, KVM_SET_CPUID2, cpuid);
+        free(cpuid);
+        if (crc < 0) goto done;
+    }
+    if (program_entry_state(vcpu, PROBE_ADDR, MB2_ADDR) < 0) goto done;
     if (ioctl(vcpu, KVM_RUN, 0) < 0) goto done;
     if (((struct kvm_run *)runp)->exit_reason == KVM_EXIT_IO &&
         ((struct kvm_run *)runp)->io.port == TEST_EXIT_PORT &&

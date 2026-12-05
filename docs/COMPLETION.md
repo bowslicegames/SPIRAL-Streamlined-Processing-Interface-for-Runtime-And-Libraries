@@ -29,11 +29,11 @@ make test-fwcfg           # the APPS_TAR host inbox
 ## Recorded evidence
 
 * `2026-12-05`, this tree: `make test` printed `SELFTEST: PASS 95/95`
-  (single CPU) and `make test-smp` printed `smp: 4 of 4 CPUs online,
-  APIC id 0, IPI f0`, `PASS  SMP: AP startup and IPIs` and `SELFTEST: PASS
-  95/95` three times in a row.  The same tree also passes `make test` with
-  `-smp 2`.  Running `make test-smp` rebuilds the image, so the result is not
-  a stale-binary artefact.  The four-CPU run is KVM on the development host;
+  (single CPU).  `make test-smp` printed `smp: 4 of 4 CPUs online, APIC id 0,
+  IPI f0`, `PASS  SMP: AP startup and IPIs` and `SELFTEST: PASS 95/95`;
+  three consecutive direct `build/spiral-vm -smp 4` runs printed the same,
+  and a direct `-smp 2` run printed `2 of 2` and 95/95.  `make test-smp`
+  rebuilds the image, so the result is not a stale-binary artefact.  The four-CPU run is KVM on the development host;
   `.github/workflows/smp.yml` runs the same target under QEMU TCG.
 * `2026-12-05`, commit `45c6692`, GitHub Actions run `47537165871`
   (`Release ISO`): the base self-test, 802.11 self-test, IPv6/network
@@ -72,7 +72,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Independent address spaces | TESTED | `user_space_selftest`, per-process CR3. |
 | Process creation, termination, reaping | TESTED | `forkdemo`, `waitdemo`, frame-reclamation check. |
 | `fork` | TESTED | `forkdemo`, `forkfd`, `fpu`, `tls`. |
-| `exec` | TESTED | `execve` (Linux 59) replaces the image in place; `proc_exec_selftest` keeps the pid and descriptors. |
+| `exec` | TESTED | `execve` (Linux 59) replaces the image in place; `proc_exec_selftest` keeps the pid, runs the new argv and leaves the caller alive on ENOENT. |
 | `wait` | TESTED | blocking and `WNOHANG` cases. |
 | Preemptive scheduling | TESTED | PIT tick switches `forkdemo` parent/child. |
 | Priority-aware scheduling | TESTED | `nice`/`setpriority`/`getpriority`; `sched_priority_selftest` checks ordering without starvation. |
@@ -281,7 +281,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Crash recovery / diagnostics | TESTED (subset) | process faults, stack canaries, restartable sections. |
 | Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs exist and [HARDWARE-VALIDATION.md](HARDWARE-VALIDATION.md) gives the record fields and boot/USB/network/graphics procedure; no physical result is claimed. |
 | BIOS and UEFI CI | VERIFIED | Run `47537165871` builds the hybrid ISO and boots it under BIOS and UEFI/OVMF. |
-| Multiple memory sizes / SMP VMs | TESTED | `make test-smp` boots 2 and 4 vCPUs; memory-size runs in `docs/BASELINE.md`. |
+| Multiple memory sizes / SMP VMs | TESTED | `make test-smp` boots 4 vCPUs (`SMP_CPUS` overrides); a 2-vCPU run also passes. Memory sizes in `docs/BASELINE.md`. |
 | Sanitizers / static analysis | IN PROGRESS | host DOM test has an ASAN build; the kernel is not sanitised. |
 | Negative/fault-injection/concurrency suites | IN PROGRESS | Invalid-pointer and RWX tests; no fault injection. |
 

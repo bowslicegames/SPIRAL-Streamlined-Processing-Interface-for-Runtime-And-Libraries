@@ -87,6 +87,8 @@ struct idt_ptr {
     uint64_t base;
 } __attribute__((packed));
 
+extern void isr_spurious(void);
+
 static struct idt_entry idt[256];
 static struct idt_ptr idtr;
 
@@ -120,6 +122,7 @@ void idt_init(void) {
     for (int i = 0; i < 48; i++) idt_gate(i, isr_stub_table[i], 0x8E);
     idt_gate(0x80, isr_stub_table[48], 0xEE); /* DPL 3: user syscall gate */
     idt_gate(240, isr_stub_table[49], 0x8E);  /* inter-processor interrupt */
+    idt_gate(0xFF, isr_spurious, 0x8E);       /* LAPIC spurious vector */
 
     arch_load_idt();
 }

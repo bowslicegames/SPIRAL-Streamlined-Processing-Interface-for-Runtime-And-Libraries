@@ -109,8 +109,27 @@ bool paging_allow_exec(uint64_t virt, size_t bytes) {
     for (uint64_t base = first; base <= last; base += 0x200000ULL) {
         size_t i2 = (base >> 21) & 0x1FF;
         if (!(pd[i2] & PTE_PRESENT)) return false;
-        pd[i2] &= ~PTE_NX;
-        invlpg(base);
+        if (pd[i2] & PTE_HUGE) {
+            /* Split the 2 MiB page, then run the range through the 4 KiB
+             * table.  Clearing NX on the huge entry would make the whole
+             * page (stage-1, IVT, low data) executable. */
+            uint64_t *pt = page_alloc();
+            if (!pt) return false;
+            uint64_t flags = (pd[i2] & 0xFFF) | (pd[i2] & PTE_NX);
+            for (int j = 0; j < 512; j++)
+                pt[j] = (base + (uint64_t)j * PAGE_SIZE) | flags;
+            pd[i2] = (uint64_t)(uintptr_t)pt | PTE_PRESENT | PTE_WRITE;
+            paging_flush();
+        }
+        if (!(pd[i2] & PTE_PRESENT) || (pd[i2] & PTE_HUGE)) return false;
+        uint64_t *pt = (uint64_t *)(uintptr_t)(pd[i2] & PTE_ADDR_MASK);
+        for (uint64_t page = base; page < base + 0x200000ULL; page += PAGE_SIZE) {
+            size_t j = (page >> 12) & 0x1FF;
+            if (page >= virt && page < virt + bytes) {
+                pt[j] &= ~PTE_NX;
+                invlpg(page);
+            }
+        }
     }
     paging_flush();
     return true;
