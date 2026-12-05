@@ -31,24 +31,27 @@ make test-fwcfg           # the APPS_TAR host inbox
   (`Release ISO`): the base self-test, 802.11 self-test, IPv6/network
   self-test, hybrid ISO build, and BIOS + UEFI/OVMF boots all succeeded (the
   base step runs `scripts/test.sh`, which exits non-zero unless the suite
-  prints PASS; the local run of the same commit printed `SELFTEST: PASS
-  86/86`).  The job's only failure is the pre-existing "Publish the GitHub
-  release" tag guard, because 1.1.2 is already published and the version was
-  not bumped.
+  prints PASS; that code printed `SELFTEST: PASS 86/86`).  The job's only
+  failure is the pre-existing "Publish the GitHub release" tag guard, because
+  1.1.2 is already published and the version was not bumped.
+* The follow-up join-context fix and mixed-waiter check are newer than that
+  run: locally the same tree prints `SELFTEST: PASS 87/87`; the CI run for the
+  follow-up commit is recorded here once it completes.
 * `2026-12-05`, commit `88c6c15`, run `47535662891` (`Publish Docker image`):
   image build, in-container ISO rebuild and smoke test, and GHCR push all
   succeeded.
-* Local KVM run of `88c6c15`: `make test` reports `SELFTEST: PASS 86/86`;
-  the gate printed `stack canaries: 299 kernel call sites, 2 in /bin/hello`.
-  A control build with `-fno-stack-protector` kept the symbol but produced
-  **0** kernel call sites, so the gate's call-site threshold fails closed.
+* Local KVM run after the join-context fix: `make test` reports
+  `SELFTEST: PASS 87/87`; the gate printed `stack canaries: 299 kernel call
+  sites, 2 in /bin/hello`.  A control build with `-fno-stack-protector` kept
+  the symbol but produced **0** kernel call sites, so the gate's call-site
+  threshold fails closed.
 
 ## 1. Baseline and project inspection
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
-| Reproducible v1.1.2 baseline | VERIFIED | Local KVM and CI run `47535663021`: `SELFTEST: PASS 86/86` (80/80 at v1.1.2), ~200 ms. |
+| Reproducible v1.1.2 baseline | VERIFIED | Local KVM: `SELFTEST: PASS 87/87` after the join fix (86/86 in CI run `47535663021`; 80/80 at v1.1.2), ~200 ms. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
@@ -67,7 +70,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | `wait` | TESTED | blocking and `WNOHANG` cases. |
 | Preemptive scheduling | TESTED | PIT tick switches `forkdemo` parent/child. |
 | Priority-aware scheduling | NOT STARTED | Round-robin only. |
-| Kernel threads | VERIFIED | create/yield/exit/join and stack guards; CI base suite passes 86/86. |
+| Kernel threads | VERIFIED | create/yield/exit/join and stack guards; CI base suite passed (86/86 at run `47535663021`), local follow-up 87/87. |
 | Thread join correctness | VERIFIED | `kthread_completion_selftest`: join may only return after the body's last store; reaped id rejected; CI run `47535663021`. |
 | Threads joining threads | VERIFIED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`; CI run `47535663021`. |
 | Several waiters on one target | VERIFIED | `kthread_multi_wait_selftest`: two joiners, slot survives the first finish and is reaped by the last; CI run `47535663021`. |
@@ -268,7 +271,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Context-switch, filesystem, network throughput | NOT STARTED | Not measured. |
 | Resource limits | NOT STARTED | |
 | Crash recovery / diagnostics | TESTED (subset) | process faults, stack canaries, restartable sections. |
-| Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs and `docs/BASELINE.md` procedures exist; no physical result is claimed. |
+| Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs exist and [HARDWARE-VALIDATION.md](HARDWARE-VALIDATION.md) gives the record fields and boot/USB/network/graphics procedure; no physical result is claimed. |
 | BIOS and UEFI CI | VERIFIED | Run `47535663021` builds the hybrid ISO and boots it under BIOS and UEFI/OVMF. |
 | Multiple memory sizes / SMP VMs | IN PROGRESS | 256 MiB default; single vCPU (no AP startup). |
 | Sanitizers / static analysis | IN PROGRESS | host DOM test has an ASAN build; the kernel is not sanitised. |
@@ -283,34 +286,38 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
 | Release gated on passing tests | VERIFIED | `Release ISO` runs the suites before publishing. |
-| Current release | v1.1.2 | 1.1.2 is the last published ISO. `main` at `88c6c15` passed every test step but did not publish a new release: the tag guard correctly refuses to republish 1.1.2. |
+| Current release | v1.1.2 | 1.1.2 is the last published ISO. The stack-canary/join increment on `main` passed every test step but did not publish a new release: the tag guard correctly refuses to republish 1.1.2. |
 
 ## 15. Audits
 
 Independent AI audits are run with the repository's auditor and stored under
 `docs/audits/`. Scores are not targets: a category stays below 10/10 while a
-gap above remains. The latest report is the authority for the current scores.
+gap above remains. The latest stored report is
+[audit 2](audits/2026-12-05-audit-2.md); [audit 1](audits/2026-12-05-audit-1.md)
+and its resolution are also in the tree. Scores below are from audit 2. A
+third audit is run after the join-context fix; its report is added when it
+finishes.
 
 | Category | Latest score | Main reason |
 |---|---|---|
-| Kernel architecture | see latest audit | No SMP, no exec, cooperative-only kernel threads |
-| Scheduling/concurrency | see latest audit | Single CPU, round-robin, no priority |
-| Memory/isolation | see latest audit | No COW, no ASLR, eager allocation |
-| Security | see latest audit | SMAP off, no user/group model, no IOMMU |
-| Boot/firmware | see latest audit | No MSI, PIC/PIT rather than APIC/HPET |
-| Drivers | see latest audit | USB HID only, no mass storage, no GPU |
-| USB | see latest audit | No EHCI/hubs/hotplug |
-| Storage/filesystems | see latest audit | No partitions, no native writable FS, no installer |
-| Networking | see latest audit | No real Wi-Fi, no TCP6, no DHCPv6 |
-| Browser | see latest audit | No JavaScript, no WebP/SVG, subset CSS |
-| Graphics/desktop | see latest audit | Software rendering, one display |
-| Audio | see latest audit | Not implemented |
-| User space | see latest audit | No libc, no dynamic linking, no users |
-| Reliability | see latest audit | No fault injection, limited recovery |
-| Performance | see latest audit | Most numbers unmeasured |
-| Testing | see latest audit | No fuzzing, no sanitised kernel, single vCPU |
-| Documentation | see latest audit | Accurate but incomplete |
-| Completeness | see latest audit | Many NOT STARTED items above |
+| Kernel architecture | 4 / 10 | No SMP, no exec, monolithic sources |
+| Scheduling/concurrency | 4 / 10 | Single CPU, round-robin, no priority |
+| Memory/isolation | 4 / 10 | No COW, no ASLR, eager allocation |
+| Security | 5 / 10 | SMAP off, no user/group model, no IOMMU |
+| Boot/firmware | 7 / 10 | No MSI, PIC/PIT rather than APIC/HPET |
+| Drivers | 4 / 10 | USB HID only, no mass storage, no GPU |
+| USB | 3 / 10 | No EHCI/hubs/hotplug |
+| Storage/filesystems | 2 / 10 | No partitions, no native writable FS, no installer |
+| Networking | 4 / 10 | No real Wi-Fi, no TCP6, no DHCPv6 |
+| Browser | 3 / 10 | No JavaScript, no WebP/SVG, subset CSS |
+| Graphics/desktop | 4 / 10 | Software rendering, one display |
+| Audio | 0 / 10 | Not implemented |
+| User space | 2 / 10 | No libc, no dynamic linking, no users |
+| Reliability | 4 / 10 | No fault injection, limited recovery |
+| Performance | 2 / 10 | Most numbers unmeasured |
+| Testing | 5 / 10 | No fuzzing, no sanitised kernel, single vCPU |
+| Documentation | 6 / 10 | Accurate but incomplete |
+| Completeness | 2 / 10 | Many NOT STARTED items above |
 
 ## How this file is updated
 

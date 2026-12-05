@@ -31,6 +31,10 @@ if ! grep -q ' __stack_chk_guard$' <<<"$kernel_syms" ||
 fi
 kernel_canaries=$(objdump -d "$BUILD_DIR/kernel64.elf" | grep -c 'call.*<__stack_chk_fail>' || true)
 user_canaries=$(objdump -d "$BUILD_DIR/root/bin/hello" | grep -c 'call.*<__stack_chk_fail>' || true)
+# A missing objdump or a failed command leaves an empty string; an empty value
+# would make [ ... -lt ... ] fail without exiting, silently passing the gate.
+case "$kernel_canaries" in ''|*[!0-9]*) kernel_canaries=0 ;; esac
+case "$user_canaries" in ''|*[!0-9]*) user_canaries=0 ;; esac
 if [ "$kernel_canaries" -lt 50 ] || [ "$user_canaries" -lt 1 ]; then
     echo "FAIL: stack-canary call sites missing (kernel=$kernel_canaries user=$user_canaries)" >&2
     exit 1

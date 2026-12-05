@@ -239,7 +239,7 @@ editor use a few hundred KiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 86/86 checks in 150-200 ms of boot (including the kernel's own
+and reports 87/87 checks in 150-200 ms of boot (including the kernel's own
 W^X page permissions, SMEP, entropy quality, address-space reclamation, the
 ACPI processor list, the ticket spinlock, stack canaries and the kernel-thread
 wait queue), and
@@ -323,7 +323,7 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 86/86
+SELFTEST: PASS 87/87
 selftest: PASS
 ```
 

@@ -410,6 +410,8 @@ int selftest_run(bool verbose) {
           "a thread blocks on a READY target, wakes on exit, self-join fails");
     check(kthread_multi_wait_selftest(), "kernel threads: two waiters",
           "one target, both joins succeed, slot lives until the last waiter");
+    check(kthread_mixed_wait_selftest(), "kernel threads: host + thread join",
+          "host join leaves the target for the thread waiter, which drains it");
     check(proc_stack_guard_checks() > 0, "process stacks: bottom guards",
           "checked on activation, exit and reap");
 

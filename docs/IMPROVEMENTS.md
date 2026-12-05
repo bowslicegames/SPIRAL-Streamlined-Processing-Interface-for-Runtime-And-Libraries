@@ -65,7 +65,7 @@ already in the baseline.
     TSC-mixed fallback), `__stack_chk_fail()` panics with the serial console
     message, and user binaries seed their own guard through `getrandom` and
     exit 139 on a smash. `objdump` shows 299 protected call sites in the
-    kernel ELF; `scripts/test.sh` fails the build if that instrumentation, or
+    kernel ELF; `scripts/test.sh` fails the test run if that instrumentation, or
     `__stack_chk_guard` itself, disappears. The deliberate `/bin/smash` test
     proves the user failure path end to end. In addition, every `proc_t` and every kernel thread carries a
     guard word at the bottom of its 16 KiB stack, checked on activation, exit
@@ -174,9 +174,11 @@ already in the baseline.
     `KTHREAD_MAX` (the self-test does 3× the table). Threads may join other
     threads: the joiner blocks in the `KTHREAD_BLOCKED` state, the target's
     exit wakes every waiter, the slot is reaped only after the last waiter
-    has the result, and self-join returns `EDEADLK`. Covered by `kernel
-    threads: join ordering`, `kernel threads: wait queue` and `kernel threads:
-    two waiters` (one target, two joiners, slot survives the first finish).
+    has the result, and self-join returns `EDEADLK`.  A woken joiner resumes
+    through the same `ctx` the scheduler restores (a separate context made the
+    body re-run; the tests now count body entries and require exactly one).
+    Covered by `kernel threads: join ordering`, `kernel threads: wait queue`,
+    `kernel threads: two waiters` and `kernel threads: host + thread join`.
 
 32. **USB HID input over xHCI — done.** PCI discovery, controller reset,
     command/event rings, slot addressing, control transfers, boot-protocol

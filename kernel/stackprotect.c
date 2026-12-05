@@ -31,6 +31,7 @@ void stackprotect_init(void) {
     g &= ~(uint64_t)0xFF;
     if (!g) g = 0x9E3779B97F4A7C00ULL;   /* never leave an all-zero canary */
     __stack_chk_guard = (uintptr_t)g;
+    __asm__ volatile("" ::: "memory");   /* publish the guard before the flag */
     canary_ready = true;
 }
 

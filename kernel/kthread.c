@@ -33,7 +33,6 @@ typedef struct {
     void *arg;
     char name[32];
     kernel_ctx_t ctx;
-    kernel_ctx_t join_ctx;         /* a thread blocked in kthread_join() */
     int join_target;               /* id it is blocked on, 0 if none */
     int waiters;                   /* joins in flight, host or thread */
     uint64_t guard;                /* catches an overflow past the stack base */
@@ -205,7 +204,7 @@ static int kthread_finish_join(kthread_t *t) {
  * by kthread_wake_joiners(), so no separate queue node can leak. */
 static int kthread_join_as_thread(kthread_t *self, kthread_t *t) {
     self->join_target = t->id;
-    if (cpu_saveland(&self->join_ctx) != 0) {
+    if (cpu_saveland(&self->ctx) != 0) {
         self->join_target = 0;
         if (t->state != KTHREAD_DONE)
             kpanic("thread %d woken from join but target %d is not done",
@@ -269,13 +268,17 @@ int kthread_join(int id) {
 int kthread_self(void) { return current ? current->id : -1; }
 
 /* Every thread that can still run or be woken counts as live.  A blocked
- * joiner is therefore visible to the leak checks, not just READY/RUNNING. */
+ * joiner is therefore visible to the leak checks, and so is a DONE target
+ * whose result has not reached its last waiter yet: reaping it early would
+ * zero the slot that waiter is about to read. */
 int kthread_count(void) {
     int n = 0;
-    for (int i = 0; i < KTHREAD_MAX; i++)
-        if (threads[i].state == KTHREAD_READY || threads[i].state == KTHREAD_RUNNING ||
-            threads[i].state == KTHREAD_BLOCKED)
+    for (int i = 0; i < KTHREAD_MAX; i++) {
+        kthread_state_t s = threads[i].state;
+        if (s == KTHREAD_READY || s == KTHREAD_RUNNING || s == KTHREAD_BLOCKED ||
+            (s == KTHREAD_DONE && threads[i].waiters > 0))
             n++;
+    }
     return n;
 }
 
@@ -352,6 +355,7 @@ static void kthread_completion_worker(void *arg) {
  * and a target that had already exited before join was called.  A join must
  * not report success until the target body has set its marker. */
 static volatile int wait_target_mark, wait_joiner_mark, wait_joiner_ok;
+static volatile int wait_joiner_runs;
 static volatile int self_join_rc;
 
 static volatile int multi_target_mark;
@@ -359,6 +363,7 @@ static struct {
     int target;
     volatile int ok;
     volatile int done;
+    volatile int runs;
 } multi_join[2];
 
 static void multi_target_worker(void *arg) {
@@ -369,8 +374,23 @@ static void multi_target_worker(void *arg) {
 
 static void multi_join_worker(void *arg) {
     int i = (int)(uintptr_t)arg;
+    multi_join[i].runs++;
     multi_join[i].ok = kthread_join(multi_join[i].target) == 0;
     multi_join[i].done = 1;
+}
+
+static volatile int mixed_target_mark, mixed_joiner_ok, mixed_joiner_runs;
+
+static void mixed_target_worker(void *arg) {
+    (void)arg;
+    kthread_yield();
+    mixed_target_mark = 1;
+}
+
+static void mixed_joiner_worker(void *arg) {
+    int id = (int)(uintptr_t)arg;
+    mixed_joiner_runs++;
+    mixed_joiner_ok = kthread_join(id) == 0;
 }
 
 static void wait_target_worker(void *arg) {
@@ -383,6 +403,7 @@ static void wait_target_worker(void *arg) {
 
 static void wait_joiner_worker(void *arg) {
     int id = (int)(uintptr_t)arg;
+    wait_joiner_runs++;
     wait_joiner_ok = kthread_join(id) == 0;
     wait_joiner_mark = 1;
 }
@@ -398,6 +419,7 @@ static void self_join_worker(void *arg) {
 bool kthread_wait_selftest(void) {
     kthread_reset();
     wait_target_mark = wait_joiner_mark = wait_joiner_ok = 0;
+    wait_joiner_runs = 0;
     self_join_rc = 0;
 
     int target = kthread_create(wait_target_worker, NULL, "kt-target");
@@ -407,6 +429,7 @@ bool kthread_wait_selftest(void) {
 
     bool ok = kthread_join(joiner) == 0;
     ok = ok && wait_joiner_ok && wait_joiner_mark && wait_target_mark;
+    ok = ok && wait_joiner_runs == 1;   /* resumed, not restarted */
 
     int self = kthread_create(self_join_worker, NULL, "kt-self");
     ok = ok && self >= 0 && kthread_join(self) == 0;
@@ -422,8 +445,8 @@ bool kthread_wait_selftest(void) {
 bool kthread_multi_wait_selftest(void) {
     kthread_reset();
     multi_target_mark = 0;
-    multi_join[0].ok = multi_join[0].done = 0;
-    multi_join[1].ok = multi_join[1].done = 0;
+    multi_join[0].ok = multi_join[0].done = multi_join[0].runs = 0;
+    multi_join[1].ok = multi_join[1].done = multi_join[1].runs = 0;
 
     int target = kthread_create(multi_target_worker, NULL, "kt-mtarget");
     if (target < 0) { kthread_reset(); return false; }
@@ -439,7 +462,32 @@ bool kthread_multi_wait_selftest(void) {
      * find the target slot and complete its own join. */
     ok = ok && kthread_join(j2) == 0;
     ok = ok && multi_join[1].ok && multi_join[1].done;
+    ok = ok && multi_join[0].runs == 1 && multi_join[1].runs == 1;
     ok = ok && multi_target_mark;
+    ok = ok && kthread_count() == 0;
+    kthread_reset();
+    return ok;
+}
+
+/* A host join and a thread join on the same target: the host's finish leaves
+ * the target DONE with one waiter, the woken thread drains it, and the live
+ * count exposes the unreaped target until that thread has run. */
+bool kthread_mixed_wait_selftest(void) {
+    kthread_reset();
+    mixed_target_mark = mixed_joiner_ok = mixed_joiner_runs = 0;
+
+    int target = kthread_create(mixed_target_worker, NULL, "kt-hytarget");
+    if (target < 0) { kthread_reset(); return false; }
+    int joiner = kthread_create(mixed_joiner_worker,
+                                (void *)(uintptr_t)target, "kt-thjoiner");
+    if (joiner < 0) { kthread_reset(); return false; }
+
+    /* The host waits for the target itself; the thread waiter is woken but has
+     * not run yet, so the target must still be in the table. */
+    bool ok = kthread_join(target) == 0 && mixed_target_mark;
+    ok = ok && kthread_count() == 2;
+    ok = ok && kthread_join(joiner) == 0 && mixed_joiner_ok;
+    ok = ok && mixed_joiner_runs == 1;
     ok = ok && kthread_count() == 0;
     kthread_reset();
     return ok;
