@@ -16,6 +16,27 @@ if ! make BUILD="$BUILD_DIR" CFLAGS_EXTRA='-DSPIRAL_SELFTEST -DSPIRAL_TEST_EXIT'
     exit 1
 fi
 
+# The canaries are a build property, so a green boot alone would not notice
+# -fno-stack-protector creeping back in.  Count real call sites in the linked
+# kernel and in a user binary; a handful would mean most frames are missing.
+echo "checking stack-canary instrumentation..."
+# Capture nm output first: grep -q closes the pipe early, and under pipefail
+# that SIGPIPE would make a perfectly good symbol table look like a failure.
+kernel_syms=$(nm "$BUILD_DIR/kernel64.elf")
+user_syms=$(nm "$BUILD_DIR/root/bin/hello")
+if ! grep -q ' __stack_chk_guard$' <<<"$kernel_syms" ||
+   ! grep -q ' __stack_chk_guard$' <<<"$user_syms"; then
+    echo "FAIL: __stack_chk_guard missing from the kernel or user binary" >&2
+    exit 1
+fi
+kernel_canaries=$(objdump -d "$BUILD_DIR/kernel64.elf" | grep -c '<__stack_chk_fail>' || true)
+user_canaries=$(objdump -d "$BUILD_DIR/root/bin/hello" | grep -c '<__stack_chk_fail>' || true)
+if [ "$kernel_canaries" -lt 50 ] || [ "$user_canaries" -lt 1 ]; then
+    echo "FAIL: stack-canary call sites missing (kernel=$kernel_canaries user=$user_canaries)" >&2
+    exit 1
+fi
+echo "stack canaries: $kernel_canaries kernel call sites, $user_canaries in /bin/hello"
+
 # --check-kvm boots a two-instruction stub rather than only creating a VM:
 # an openable /dev/kvm is not enough, because a nested Intel VMX host can
 # accept the VM and then refuse the guest entry itself.
