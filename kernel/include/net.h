@@ -31,7 +31,6 @@ typedef struct {
     uint8_t  irq;
     char     model[32];
     char     dhcp_state[20];
-    bool     firewall_in, firewall_icmp, firewall_out;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped, tx_errors;
     uint64_t arp_hits, arp_misses;
     uint32_t lease_s;

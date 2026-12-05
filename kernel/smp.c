@@ -2,6 +2,7 @@
 #include "smp.h"
 #include "acpi.h"
 #include "paging.h"
+#include "spinlock.h"
 
 extern void arch_load_gdt(void *gdtr);
 extern uint8_t smp_tramp_start[], smp_tramp_end[];
@@ -34,6 +35,59 @@ _Static_assert(__builtin_offsetof(tramp_data_t, entry) == 0x18, "tramp entry");
 
 static smp_cpu_t cpus[SMP_MAX_CPUS];
 static int ncpu;
+
+/* ---------------------------------------------------------------- work queue */
+
+#define SMP_WORK_MAX 64
+typedef struct { smp_work_fn fn; void *arg; } work_item_t;
+static work_item_t work_q[SMP_WORK_MAX];
+static volatile uint32_t work_head, work_tail;
+static spinlock_t work_lock;
+static volatile uint64_t work_done;
+static volatile uint32_t work_cpu_mask;
+
+static bool work_pop(smp_work_fn *fn, void **arg) {
+    bool got = false;
+    spin_lock(&work_lock);
+    if (work_head != work_tail) {
+        work_item_t it = work_q[work_head % SMP_WORK_MAX];
+        work_head++;
+        *fn = it.fn;
+        *arg = it.arg;
+        got = true;
+    }
+    spin_unlock(&work_lock);
+    return got;
+}
+
+bool smp_queue_work(smp_work_fn fn, void *arg) {
+    if (!fn) return false;
+    /* With no AP online there is no consumer; say so instead of silently
+     * accepting work that would never run. */
+    if (ncpu <= 1) return false;
+    bool ok = false;
+    spin_lock(&work_lock);
+    if ((uint32_t)(work_tail - work_head) < SMP_WORK_MAX) {
+        work_q[work_tail % SMP_WORK_MAX].fn = fn;
+        work_q[work_tail % SMP_WORK_MAX].arg = arg;
+        work_tail++;
+        ok = true;
+    }
+    spin_unlock(&work_lock);
+    if (ok) {
+        for (int i = 1; i < ncpu; i++)
+            if (__atomic_load_n(&cpus[i].online, __ATOMIC_ACQUIRE))
+                smp_send_ipi(i);
+    }
+    return ok;
+}
+
+uint64_t smp_work_done(void) {
+    return __atomic_load_n(&work_done, __ATOMIC_ACQUIRE);
+}
+uint32_t smp_work_cpu_mask(void) {
+    return __atomic_load_n(&work_cpu_mask, __ATOMIC_ACQUIRE);
+}
 static volatile uint32_t *lapic;
 
 static uint32_t lapic_read(uint32_t reg) {
@@ -170,6 +224,18 @@ void smp_ap_main(int index) {
     __atomic_store_n(&c->online, true, __ATOMIC_RELEASE);
 
     for (;;) {
+        smp_work_fn fn;
+        void *arg;
+        cpu_cli();
+        bool got = work_pop(&fn, &arg);
+        if (got) {
+            cpu_sti();
+            fn(arg);
+            __atomic_fetch_add(&work_done, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_or(&work_cpu_mask, 1u << (uint32_t)index,
+                              __ATOMIC_RELAXED);
+            continue;
+        }
         __asm__ volatile("sti; hlt" ::: "memory");
     }
 }
@@ -256,6 +322,26 @@ int smp_boot(void) {
         if (__atomic_load_n(&c->online, __ATOMIC_ACQUIRE)) ncpu++;
     }
     return ncpu;
+}
+
+static volatile int work_test_count;
+static void work_test_fn(void *arg) {
+    (void)arg;
+    __atomic_fetch_add(&work_test_count, 1, __ATOMIC_RELAXED);
+}
+
+bool smp_work_selftest(void) {
+    if (ncpu <= 1) return false;          /* no AP to execute the jobs */
+    __atomic_store_n(&work_test_count, 0, __ATOMIC_RELAXED);
+    uint64_t before = smp_work_done();
+    for (int i = 0; i < 8; i++)
+        if (!smp_queue_work(work_test_fn, NULL)) return false;
+    uint64_t start = arch_ticks_ms();
+    while (smp_work_done() - before < 8 && arch_ticks_ms() - start < 2000)
+        cpu_relax();
+    bool all = smp_work_done() - before == 8;
+    bool on_ap = (smp_work_cpu_mask() & ~1u) != 0;
+    return all && on_ap && __atomic_load_n(&work_test_count, __ATOMIC_RELAXED) == 8;
 }
 
 bool smp_selftest(void) {

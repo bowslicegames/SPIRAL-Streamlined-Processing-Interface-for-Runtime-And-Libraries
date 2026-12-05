@@ -121,11 +121,16 @@ prefix and DHCP state, gateway, resolver and lease, and packet/byte counters.
 * **Configuration**: the three fields are address/prefix, gateway and DNS.
   Click one, type and press `Enter` (or `Apply`) to install a static address;
   `Renew DHCP` asks for a lease and refreshes the fields.
-* **Firewall**: `Inbound: open/blocked` drops or accepts new inbound TCP
-  connections and unsolicited UDP datagrams (replies to local requests and
-  DHCP still pass); `Outbound: open/blocked` blocks new outbound TCP
-  connections and UDP datagrams; `ICMP: allowed/blocked` does the same for echo
-  requests.
+* **Firewall**: `Inbound: open/blocked` applies the inbound default and rules
+  to all inbound packets.  Replies to an allowed outbound TCP/UDP flow (DNS,
+  HTTP, DHCP) are admitted by a 32-entry reverse-flow table for 120 s unless an
+  explicit inbound drop rule matches; unsolicited inbound packets follow the
+  rules and the default.  `Outbound: open/blocked` is the outbound default, so
+  it blocks DHCP too unless a rule allows it.  `ICMP: allowed/blocked` covers
+  IPv4 echo and IPv6 echo requests; ICMP errors, IPv6 neighbour discovery and
+  router advertisements are exempt from the direction defaults, while explicit
+  `fw` rules still drop them.  The same policies are available as
+  `ip fw` and the full rule table as `fw`; both go through the same engine.
 * **Ping**: a host or literal address, three echo requests, and the reply
   count with an average round-trip time in the window.
 * **Web server**: `Start`/`Stop` serves the root field on the port field
@@ -426,7 +431,7 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 87/87`, including the framebuffer
+2. `make test` reports `SELFTEST: PASS 97/97`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
    count, launcher tile click and on-screen keyboard checks.
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and

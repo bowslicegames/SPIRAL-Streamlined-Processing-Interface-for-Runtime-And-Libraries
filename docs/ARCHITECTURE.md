@@ -147,7 +147,7 @@ when the shell resumes.
 There are 16 slots. Scheduling is priority-aware round-robin. Every AP in the
 MADT is started through a real-mode trampoline that enters long mode, loads a
 per-CPU GDT/TSS/stack, enables its local APIC and takes vector 0xF0 IPIs; the
-APs then idle, and every process still runs on the bootstrap CPU. `wait4` blocks (or returns 0 with
+APs then run jobs queued with `smp_queue_work` in their idle loop (an IPI wakes them from `hlt`), and every process still runs on the bootstrap CPU. `wait4` blocks (or returns 0 with
 `WNOHANG`);
 `ps` reports the process
 table and the current process.
@@ -259,6 +259,14 @@ sandbox for this persona.
   dispatch applies. `app import` applies the same path to files in
   `/home/user/import`. The registry holds 32 packages; there is no dependency
   or signature model.
+* **Installer.** `installer.c` implements `install N yes`: it writes a
+  one-entry GPT (`part_format_single`), formats the partition as spiralfs,
+  imports the live VFS tree, writes `/etc/install.conf`, unmounts, mounts
+  again and verifies the marker and file count. `installer_selftest` runs the
+  same path on an 8 MiB block device backed by memory. It does not write a
+  bootloader, so the installed disk is a data/system volume, not a boot disk.
+  `store_init` refuses a disk that carries an MBR/GPT, so the live store's raw
+  snapshot sectors can never overwrite an installed table.
 
 ## 8. Shell (`kernel/shell.c`)
 
@@ -270,7 +278,7 @@ and line editing with completion. 55 builtins plus external execution through
 
 ## 9. Self-test
 
-`kernel/selftest.c` runs 87 checks in-kernel: heap integrity (48 allocations
+`kernel/selftest.c` runs 97 checks on one CPU (98 with application processors) in-kernel: heap integrity (48 allocations
 with split/coalesce), frame allocator zeroing, initrd unpacking, per-process
 address spaces and W^X, a ring-3 kernel read and RWX write that must fault,
 shell echo, pipeline, redirection, globbing, `&&`, `||`, variables, each of
@@ -297,7 +305,7 @@ builder, the CSS parser/cascade, page layout (block/inline/flex/grid/table,
 images, forms, reflow), URL parsing/resolution, image decoders, browser tabs,
 find, zoom and coding, window-resize geometry, and a final heap consistency
 check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs spiral-vm with
-its test-exit port and `--usb-keys`, and checks for `SELFTEST: PASS 87/87`.
+its test-exit port and `--usb-keys`, and checks for a `SELFTEST: PASS` line.
 
 ## 10. Display, input and restartable sections
 
@@ -354,6 +362,26 @@ QEMU's user-network IPv6 router; the self-test also drives ND, echo and UDP6
 against a synthetic external L2 peer. TCP over IPv6 is client-only (no
 listen/accept); DHCPv6 and a real LAN/Internet upstream router are not
 implemented.
+
+`firewall.c` holds the packet filter. Rules are first-match, carry a
+direction, allow/deny, protocol, port range and optional IPv4 source/dest
+prefix; `fw_check4`/`fw_check6` are called from `net_ip_send` and `ip_input`
+and from `net6`'s emit/receive paths, and default policies apply when no rule
+matches.  ICMP and ICMPv6 are exempt from the direction defaults: the stack
+enforces the ICMP echo switch where the message type is known, and neighbour
+discovery/router advertisements always pass; explicit rules still win.  An
+allowed outbound TCP/UDP packet records its tuple in a 32-entry
+reverse-flow table with a 120 s TTL; an inbound packet with no matching rule is
+admitted when it answers such a flow, so DNS/HTTP/DHCP replies survive an
+inbound default drop.  A broadcast destination (the DHCP request) is recorded
+as a wildcard address so the server's unicast reply matches; IPv6 flows carry
+no address, a recorded limitation.  Explicit rules always win over that exception.
+`net_set_firewall`/`net_set_firewall_out` map the old UI flags onto the engine
+defaults and the ICMP switch, the socket layer no longer keeps its own policy,
+and `fw`/`ip fw` both edit the engine.  The self-test proves a real IPv6
+loopback datagram is dropped while a matching rule is present and delivered
+after it is removed, and that return traffic is admitted only when it matches
+the recorded flow.  There is no general connection tracking or NAT.
 
 Kernel threads live in `kthread.c`: each has its own 16 KiB kernel stack and a
 saved `kernel_ctx_t`, and switches only at an explicit `kthread_yield()` or

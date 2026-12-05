@@ -64,9 +64,6 @@ typedef struct {
     } q[UDP_QUEUE];
     int      qn;
     uint32_t rx_bytes, tx_bytes;
-    uint8_t  fw_peer[4];       /* last UDP destination, for inbound firewall */
-    uint16_t fw_port;
-    bool     fw_have;
 } sock_t;
 
 static sock_t socks[NET_MAX_SOCKETS];
@@ -324,7 +321,6 @@ void net_tcp_input(const uint8_t src[4], const void *packet, size_t len) {
          * would bounce back and forth forever, so those are dropped too. */
         if (flags & TF_RST) return;
         if ((flags & TF_SYN) && !(flags & TF_ACK)) {
-            if (net_info()->firewall_in) return;
             sock_t *l = tcp_listener(dport);
             if (!l) {
                 tcp_reset(src, sport, dport, 0, seq + 1, TF_ACK);
@@ -345,9 +341,8 @@ void net_tcp_input(const uint8_t src[4], const void *packet, size_t len) {
             if (!tcp_send_new(c, TF_SYN | TF_ACK, NULL, 0)) sock_drop(c);
             return;
         }
-        if (!net_info()->firewall_in)
-            tcp_reset(src, sport, dport, ack, seq + (uint32_t)plen +
-                      ((flags & TF_SYN) ? 1u : 0u), TF_ACK);
+        tcp_reset(src, sport, dport, ack, seq + (uint32_t)plen +
+                  ((flags & TF_SYN) ? 1u : 0u), TF_ACK);
         return;
     }
 
@@ -434,7 +429,6 @@ int net_connect(int id, const uint8_t ip[4], uint16_t port, uint32_t timeout_ms)
     sock_t *s = sock_get(id);
     if (!s || s->type != NET_TCP || s->state != TCP_CLOSED || !port) return -1;
     if (!net_ready()) return -1;
-    if (net_info()->firewall_out) return -1;
     if (!s->lport && net_bind(id, 0) < 0) return -1;
     s->rport = port;
     memcpy(s->rip, ip, 4);
@@ -549,7 +543,6 @@ int net_sendto(int id, const void *buf, size_t len, const uint8_t ip[4], uint16_
     sock_t *s = sock_get(id);
     if (!s || s->type != NET_UDP || !port) return -1;
     if (!net_ready()) return -1;
-    if (net_info()->firewall_out && port != 67) return -1;   /* DHCP still works */
     if (!s->lport && net_bind(id, 0) < 0) return -1;
     if (len > UDP_PAYLOAD) return -1;
     udp_hdr_t *u = (udp_hdr_t *)udp_seg;
@@ -562,9 +555,6 @@ int net_sendto(int id, const void *buf, size_t len, const uint8_t ip[4], uint16_
                                  sizeof *u + len);
     u->csum = be16(c ? c : 0xFFFFu);
     if (!net_ip_send(NET_PROTO_UDP, ip, udp_seg, sizeof *u + len)) return -1;
-    memcpy(s->fw_peer, ip, 4);
-    s->fw_port = port;
-    s->fw_have = true;
     s->tx_bytes += (uint32_t)len;
     return (int)len;
 }
@@ -617,12 +607,6 @@ void net_udp_input(const uint8_t src[4], const void *packet, size_t len) {
         break;
     }
     if (!best) return;
-    if (net_info()->firewall_in) {
-        uint16_t sport = be16(u->sport);
-        bool expected = best->fw_have && best->fw_port == sport &&
-                        !memcmp(best->fw_peer, src, 4);
-        if (!expected && best->lport != 68) return;   /* keep DHCP replies */
-    }
     if (best->qn >= UDP_QUEUE) {
         return;
     }

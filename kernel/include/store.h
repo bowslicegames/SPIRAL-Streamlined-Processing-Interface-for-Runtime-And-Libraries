@@ -36,6 +36,9 @@ bool     store_init(void);
 bool     store_sync(bool force);
 void     store_tick(void);
 const store_info_t *store_info(void);
+
+/* Block device backing the live store, or -1 when it is not mounted. */
+int store_device(void);
 uint64_t store_free_bytes(void);
 bool     store_ready(void);
 int      store_selftest(stream_t *out);

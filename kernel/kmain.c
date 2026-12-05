@@ -109,7 +109,11 @@ void kmain(uint32_t magic, uint32_t mbi) {
                 (unsigned long)(bd ? bd->sectors / 2048 : 0),
                 (unsigned long)s->generation, (unsigned long)s->records);
     } else {
-        kprintf("\033[1;33m[ .. ]\033[0m no disk: ramfs only, /home is volatile\n");
+        {
+            const store_info_t *si = store_info();
+            kprintf("\033[1;33m[ .. ]\033[0m no disk: %s, ramfs only, /home is volatile\n",
+                    si && si->last_error[0] ? si->last_error : "none found");
+        }
     }
 
     {

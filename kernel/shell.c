@@ -1,5 +1,6 @@
 /* Spiral - conch, the native shell */
 #include "shell.h"
+#include "installer.h"
 #include "subsys.h"
 #include "desktop.h"
 #include "proc.h"
@@ -9,6 +10,7 @@
 #include "block.h"
 #include "net.h"
 #include "net6.h"
+#include "firewall.h"
 #include "wifi.h"
 #include "kthread.h"
 #include "baseline.h"
@@ -328,6 +330,8 @@ static int b_platform(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ip(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ping(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ipv6(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_fw(int, char **, stream_t *, stream_t *, stream_t *);
+static int b_install(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_ping6(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_wifi(int, char **, stream_t *, stream_t *, stream_t *);
 static int b_kthreads(int, char **, stream_t *, stream_t *, stream_t *);
@@ -389,6 +393,8 @@ static const builtin_t builtins[] = {
     { "ping",     b_ping,     "send ICMP echo requests" },
     { "ipv6",     b_ipv6,     "IPv6 status, ICMPv6 and UDP6" },
     { "ping6",    b_ping6,    "send ICMPv6 echo requests" },
+    { "fw",       b_fw,       "packet firewall rules (show, add, del, default)" },
+    { "install",  b_install,  "write GPT + spiralfs to a disk (install N yes)" },
     { "wifi",     b_wifi,     "scan and associate a wireless network" },
     { "kthreads", b_kthreads, "exercise cooperative kernel threads" },
     { "http",     b_http,     "fetch a URL or serve files" },
@@ -431,6 +437,153 @@ static const builtin_t *find_builtin(const char *name) {
     for (size_t i = 0; i < ARRAY_LEN(builtins); i++)
         if (!strcmp(builtins[i].name, name)) return &builtins[i];
     return NULL;
+}
+
+/* ---------------------------------------------------------------- firewall */
+
+static bool fw_num(const char *s, const char **end, uint16_t *out) {
+    unsigned v = 0;
+    if (*s < '0' || *s > '9') return false;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (unsigned)(*s - '0');
+        if (v > 0xFFFF) return false;
+        s++;
+    }
+    *out = (uint16_t)v;
+    if (end) *end = s;
+    return true;
+}
+
+static bool fw_port_range(const char *s, uint16_t *lo, uint16_t *hi) {
+    if (!strcmp(s, "any")) { *lo = 0; *hi = 0xFFFF; return true; }
+    const char *e = NULL;
+    if (!fw_num(s, &e, lo)) return false;
+    if (*e == '-') {
+        if (!fw_num(e + 1, &e, hi)) return false;
+    } else {
+        *hi = *lo;
+    }
+    return *e == 0 && *lo <= *hi;
+}
+
+static bool fw_proto_num(const char *s, uint8_t *proto) {
+    if (!strcmp(s, "any")) { *proto = 0; return true; }
+    if (!strcmp(s, "icmp")) { *proto = 1; return true; }
+    if (!strcmp(s, "tcp")) { *proto = 6; return true; }
+    if (!strcmp(s, "udp")) { *proto = 17; return true; }
+    if (!strcmp(s, "icmp6")) { *proto = 58; return true; }
+    const char *e = NULL;
+    uint16_t v;
+    if (!fw_num(s, &e, &v) || *e || v > 255) return false;
+    *proto = (uint8_t)v;
+    return true;
+}
+
+static bool fw_dir_parse(const char *s, fw_dir_t *dir) {
+    if (!strcmp(s, "in")) { *dir = FW_DIR_IN; return true; }
+    if (!strcmp(s, "out")) { *dir = FW_DIR_OUT; return true; }
+    return false;
+}
+
+static bool fw_action_parse(const char *s, bool *allow) {
+    if (!strcmp(s, "allow")) { *allow = true; return true; }
+    if (!strcmp(s, "drop")) { *allow = false; return true; }
+    return false;
+}
+
+static int b_install(int argc, char **argv, stream_t *in, stream_t *out,
+                     stream_t *err) {
+    (void)in;
+    if (argc < 2) {
+        block_summary(out);
+        stream_printf(out, "usage: install N yes  - erase disk N and install the current tree\n");
+        return 0;
+    }
+    int idx = 0;
+    for (const char *p = argv[1]; *p; p++) {
+        if (*p < '0' || *p > '9') { stream_printf(err, "install: bad device\n"); return 1; }
+        idx = idx * 10 + (*p - '0');
+    }
+    const block_dev_t *bd = block_at(idx);
+    if (!bd) { stream_printf(err, "install: no such disk\n"); return 1; }
+    if (argc < 3 || strcmp(argv[2], "yes") != 0) {
+        stream_printf(out, "install: this erases %s (%llu MiB); repeat with 'yes'\n",
+                      bd->name, (unsigned long long)block_capacity_bytes(idx) >> 20);
+        return 0;
+    }
+    int rc = installer_install((block_dev_t *)bd, fs_root(), out);
+    if (rc < 0) { stream_printf(err, "install: failed (%d)\n", rc); return 1; }
+    stream_printf(out, "install: done\n");
+    return 0;
+}
+
+static int b_fw(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
+    (void)in;
+    if (argc == 1 || !strcmp(argv[1], "show")) { fw_status(out); return 0; }
+    if (!strcmp(argv[1], "flush")) { fw_flush(); return 0; }
+    if (!strcmp(argv[1], "del")) {
+        uint16_t idx;
+        if (argc < 3 || !fw_num(argv[2], NULL, &idx) || !fw_del(idx)) {
+            stream_printf(err, "fw del: invalid rule index\n");
+            return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(argv[1], "default")) {
+        fw_dir_t dir; bool allow;
+        if (argc < 4 || !fw_dir_parse(argv[2], &dir) ||
+            !fw_action_parse(argv[3], &allow)) {
+            stream_printf(err, "usage: fw default <in|out> <allow|drop>\n");
+            return 1;
+        }
+        fw_set_default(dir, allow);
+        return 0;
+    }
+    if (!strcmp(argv[1], "icmp")) {
+        if (argc < 3) { stream_printf(err, "usage: fw icmp <allow|drop>\n"); return 1; }
+        bool allow;
+        if (!fw_action_parse(argv[2], &allow)) {
+            stream_printf(err, "usage: fw icmp <allow|drop>\n");
+            return 1;
+        }
+        /* ICMP policy is its own switch; the direction defaults are not
+         * rewritten by it. */
+        fw_set_icmp_block(!allow);
+        return 0;
+    }
+    if (!strcmp(argv[1], "add")) {
+        fw_dir_t dir; bool allow; uint8_t proto = 0;
+        uint16_t lo = 0, hi = 0xFFFF;
+        uint8_t dst[4] = { 0 }, mask[4] = { 0 };
+        if (argc < 6 || !fw_dir_parse(argv[2], &dir) ||
+            !fw_action_parse(argv[3], &allow) ||
+            !fw_proto_num(argv[4], &proto) ||
+            !fw_port_range(argv[5], &lo, &hi)) {
+            stream_printf(err,
+                "usage: fw add <in|out> <allow|drop> <any|tcp|udp|icmp|icmp6> "
+                "<port|lo-hi|any> [dst[/mask]]\n");
+            return 1;
+        }
+        if (argc >= 7) {
+            char spec[64];
+            strncpy(spec, argv[6], sizeof spec - 1);
+            spec[sizeof spec - 1] = 0;
+            char *slash = strchr(spec, '/');
+            if (slash) { *slash = 0; if (!net_parse_ip(slash + 1, mask)) {
+                stream_printf(err, "fw: invalid mask '%s'\n", slash + 1); return 1; } }
+            if (!net_parse_ip(spec, dst)) {
+                stream_printf(err, "fw: invalid address '%s'\n", spec); return 1;
+            }
+            if (!slash) memset(mask, 0xFF, 4);
+        }
+        int idx = fw_add(dir, allow, proto, lo, hi, NULL, NULL, dst, mask);
+        if (idx < 0) { stream_printf(err, "fw: rule table is full\n"); return 1; }
+        stream_printf(out, "fw: rule %d added\n", idx);
+        return 0;
+    }
+    stream_printf(err, "usage: fw [show|flush|del N|default in|out allow|drop|"
+                       "icmp allow|drop|add ...]\n");
+    return 1;
 }
 
 static void out_str(stream_t *s, const char *str) { stream_write(s, str, strlen(str)); }
@@ -1125,9 +1278,12 @@ static int b_ip(int argc, char **argv, stream_t *in, stream_t *out, stream_t *er
         }
         bool on = !strcmp(argv[3], "on") || !strcmp(argv[3], "block") ||
                   !strcmp(argv[3], "blocked");
-        const net_info_t *n = net_info();
-        if (!strcmp(argv[2], "inbound")) net_set_firewall(on, n->firewall_icmp);
-        else if (!strcmp(argv[2], "icmp")) net_set_firewall(n->firewall_in, on);
+        /* Go through the engine only: the cached net_info flags are a
+         * mirror, never the source of truth for policy. */
+        if (!strcmp(argv[2], "inbound"))
+            net_set_firewall(on, fw_icmp_blocked());
+        else if (!strcmp(argv[2], "icmp"))
+            fw_set_icmp_block(on);
         else if (!strcmp(argv[2], "outbound") || !strcmp(argv[2], "out"))
             net_set_firewall_out(on);
         else {
@@ -1135,9 +1291,9 @@ static int b_ip(int argc, char **argv, stream_t *in, stream_t *out, stream_t *er
             return 2;
         }
         stream_printf(out, "firewall: inbound %s, icmp %s, outbound %s\n",
-                      net_info()->firewall_in ? "blocked" : "open",
-                      net_info()->firewall_icmp ? "blocked" : "allowed",
-                      net_info()->firewall_out ? "blocked" : "open");
+                      fw_default(FW_DIR_IN) ? "open" : "blocked",
+                      fw_icmp_blocked() ? "blocked" : "allowed",
+                      fw_default(FW_DIR_OUT) ? "open" : "blocked");
         return 0;
     }
     stream_printf(err, "usage: ip [status|dhcp|set ADDR[/N] GW|dns ADDR|fw inbound|outbound|icmp on|off]\n");

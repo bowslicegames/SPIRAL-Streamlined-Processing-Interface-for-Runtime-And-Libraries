@@ -13,6 +13,7 @@
  * a receive-path reply cannot clobber an in-flight transmit.
  */
 #include "net_internal.h"
+#include "firewall.h"
 #include "net6.h"
 #include "pci.h"
 
@@ -722,6 +723,16 @@ static void lo_poll(void) {
 
 bool net_ip_send(uint8_t proto, const uint8_t dst[4], const void *payload, size_t len) {
     if (!ni.present) return false;
+    uint16_t sport = 0, dport = 0;
+    if ((proto == NET_PROTO_UDP || proto == NET_PROTO_TCP) && len >= 4) {
+        const uint8_t *p = payload;
+        sport = (uint16_t)((p[0] << 8) | p[1]);
+        dport = (uint16_t)((p[2] << 8) | p[3]);
+    }
+    if (!fw_check4(FW_DIR_OUT, proto, ni.ip, dst, sport, dport)) {
+        ni.tx_errors++;
+        return false;
+    }
     size_t total = sizeof(ip_hdr_t) + len;
     if (sizeof(eth_hdr_t) + total > NET_FRAME_MAX) return false;
 
@@ -786,7 +797,7 @@ static void icmp_input(const uint8_t src[4], const uint8_t *pkt, size_t len) {
         return;
     }
     if (in->type != 8) return;                   /* only echo requests */
-    if (ni.firewall_icmp) return;
+    if (fw_icmp_blocked()) return;
     static uint8_t reply[NET_FRAME_MAX - 34];
     if (len > sizeof reply) return;
     memcpy(reply, pkt, len);
@@ -813,6 +824,15 @@ static void ip_input(const uint8_t src_mac[6], const uint8_t *pkt, size_t len) {
 
     const uint8_t *payload = pkt + ihl;
     size_t plen = total - ihl;
+    uint16_t sport = 0, dport = 0;
+    if ((ip->proto == NET_PROTO_UDP || ip->proto == NET_PROTO_TCP) && plen >= 4) {
+        sport = (uint16_t)((payload[0] << 8) | payload[1]);
+        dport = (uint16_t)((payload[2] << 8) | payload[3]);
+    }
+    if (!fw_check4(FW_DIR_IN, ip->proto, ip->src, ip->dst, sport, dport)) {
+        ni.rx_dropped++;
+        return;
+    }
     switch (ip->proto) {
     case NET_PROTO_ICMP: icmp_input(ip->src, payload, plen); break;
     case NET_PROTO_UDP:  net_udp_input(ip->src, payload, plen); break;
@@ -955,12 +975,12 @@ void net_set_dns(const uint8_t dns[4]) {
 }
 
 void net_set_firewall(bool block_inbound, bool block_icmp) {
-    ni.firewall_in = block_inbound;
-    ni.firewall_icmp = block_icmp;
+    fw_set_default(FW_DIR_IN, !block_inbound);
+    fw_set_icmp_block(block_icmp);
 }
 
 void net_set_firewall_out(bool block_outbound) {
-    ni.firewall_out = block_outbound;
+    fw_set_default(FW_DIR_OUT, !block_outbound);
 }
 
 /* --------------------------------------------------------------------- ping */
@@ -1061,9 +1081,10 @@ void net_status(stream_t *out) {
                   (unsigned long)ni.rx_packets, (unsigned long)(ni.rx_bytes / 1024),
                   (unsigned long)ni.tx_packets, (unsigned long)(ni.tx_bytes / 1024),
                   (unsigned long)ni.rx_dropped);
-    stream_printf(out, "  firewall inbound %s, icmp %s\n",
-                  ni.firewall_in ? "blocked" : "open",
-                  ni.firewall_icmp ? "blocked" : "allowed");
+    stream_printf(out, "  firewall inbound %s, icmp %s, %d rules, %llu dropped\n",
+                  fw_default(FW_DIR_IN) ? "open" : "blocked",
+                  fw_icmp_blocked() ? "blocked" : "allowed",
+                  fw_rule_count(), (unsigned long long)fw_dropped());
     net_sock_row_t rows[NET_MAX_SOCKETS];
     int n = net_sockets_snapshot(rows, NET_MAX_SOCKETS);
     stream_printf(out, "  sockets  %d open\n", n);

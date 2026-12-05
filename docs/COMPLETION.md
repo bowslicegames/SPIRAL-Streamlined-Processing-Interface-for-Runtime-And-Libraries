@@ -28,11 +28,17 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 ## Recorded evidence
 
-* `2026-12-05`, this tree: `make test` printed `SELFTEST: PASS 95/95`
-  (single CPU).  `make test-smp` printed `smp: 4 of 4 CPUs online, APIC id 0,
-  IPI f0`, `PASS  SMP: AP startup and IPIs` and `SELFTEST: PASS 95/95`;
-  three consecutive direct `build/spiral-vm -smp 4` runs printed the same,
-  and a direct `-smp 2` run printed `2 of 2` and 95/95.  `make test-smp`
+* `2026-12-05`, this tree: `make test` printed `SELFTEST: PASS 97/97`
+  (single CPU; the AP work check only runs when a second CPU exists).
+  `make test-smp` printed `smp: 4 of 4 CPUs online, APIC id 0, IPI f0`,
+  `PASS  SMP: AP startup and IPIs`, `PASS  SMP: work on application
+  processors` and `SELFTEST: PASS 98/98`; a direct `build/spiral-vm -smp 4`
+  run printed the same, and a direct `-smp 2` run printed `2 of 2` and 98/98.
+  A fresh 32 MiB disk attached to spiral-vm also printed 97/97, including the
+  installer check.  The suite includes the firewall rule engine with a real
+  IPv6 loopback drop, and the installer's GPT + spiralfs round-trip on a RAM
+  disk.  The `install 0 yes` shell path refuses the live store disk with
+  `-EBUSY` (verified through the serial console).  `make test-smp`
   rebuilds the image, so the result is not a stale-binary artefact.  The four-CPU run is KVM on the development host;
   `.github/workflows/smp.yml` is configured to run the same target under
   QEMU TCG; that job has not been executed here, so QEMU AP startup is not
@@ -83,10 +89,11 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Threads joining threads | VERIFIED | `kthread_wait_selftest`: joiner blocks, target exit wakes it, self-join returns `EDEADLK`; CI run `47537165871`. |
 | Several waiters on one target | VERIFIED | `kthread_multi_wait_selftest`: two joiners, slot survives the first finish and is reaped by the last; CI run `47537165871`. |
 | Host + thread join on one target | VERIFIED | `kthread_mixed_wait_selftest`: the host finish leaves the target to the thread waiter, which drains it; unreaped count visible; body-entry counters require one run. |
-| Per-CPU scheduling | IN PROGRESS | APs come online with their own GDT/TSS/stack and take IPIs, then idle; no per-CPU run queue yet. |
+| Per-CPU process scheduling | NOT STARTED | APs come online with their own GDT/TSS/stack, take IPIs and run queued jobs; no per-CPU run queue or process migration. |
 | SMP AP startup and IPIs | TESTED | `make test-smp`: 4 of 4 CPUs online, vector 0xF0 IPI round-trip on every AP. |
+| AP work execution | TESTED | `PASS SMP: work on application processors`: eight jobs queued by the BSP complete on the APs, woken by IPI. The check runs only with 2+ CPUs; `make test` is therefore 97/97. |
 | Interrupt and timer handling | TESTED | IDT, PIT at 1 kHz, IRQ paths. |
-| Deferred work queues | NOT STARTED | Restartable sections are not a workqueue. |
+| Deferred work queues | TESTED | `smp_queue_work` runs jobs on the APs with a ticket-locked ring; there is no general timer-driven workqueue API. |
 | Deadlock prevention / debugging | IN PROGRESS | Self-join and blocked-target joins return `EDEADLK`; no lock dependency tracker. |
 | Kernel panic diagnostics | TESTED | `kpanic()` serial report; stack-canary failure uses it. |
 | Recovery from process failure | TESTED | `/bin/fault` returns 139 and the shell survives. |
@@ -155,8 +162,8 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Buffered I/O, caching, flush | IN PROGRESS | ramfs plus whole-image snapshots. |
 | Crash recovery / journalling | TESTED | `spiralfs_selftest`: committed journal replay and torn transaction dropped. |
 | Large files / long names / indexing | IN PROGRESS | Name lengths are bounded; no directory index. |
-| Writable native filesystem on a partition | IN PROGRESS | `spiralfs` is journalled and tested in memory; the root/`/home` still use disk snapshots. |
-| Installer | NOT STARTED | The image is live-only. |
+| Writable native filesystem on a partition | TESTED | `spiralfs` journals and replays; the installer writes it to a partition and verifies a clean remount. The live root/`/home` still use disk snapshots. |
+| Installer | IN PROGRESS | `installer_selftest` writes a GPT, formats spiralfs, imports a tree and re-mounts to verify every checked file (also on a fresh disk-attached boot); `install N yes` calls the same path and its live-store refusal was exercised. It is a data/system volume installer: no bootloader is written and the image still boots from itself. The live store refuses a partitioned disk, so its raw snapshots cannot overwrite the table. |
 
 ## 6. USB and peripherals
 
@@ -188,7 +195,8 @@ make test-fwcfg           # the APPS_TAR host inbox
 | TCP over IPv6 | TESTED (client) | `net6_tcp_selftest`: handshake, in-order data, close, refused and reset. No listen/accept or congestion control. |
 | Routing / multiple interfaces | IN PROGRESS | One active link. |
 | Socket API | TESTED | `socktest`. |
-| Firewalling / connection tracking | NOT STARTED | |
+| Packet firewall | TESTED | First-match rule table for IPv4/IPv6, per-direction defaults, port/protocol/prefix matching, `fw` and `ip fw` through one engine, and a 32-entry reverse-flow table so replies to allowed outbound TCP/UDP survive an inbound drop. ICMP/ND are exempt from the direction defaults and echo obeys the ICMP switch. The self-test drops a real IPv6 loopback datagram, checks the flow and broadcast-DHCP exceptions and ICMP exemption; the serial console verified `fw default in drop` + `fw icmp drop/allow` against `ping6 ::1`. |
+| Connection tracking / NAT | NOT STARTED | The firewall is stateless. |
 | Congestion control / window scaling / retransmission | IN PROGRESS | Basic TCP; no modern CC. |
 | Fragmentation / MTU / PMTUD | IN PROGRESS | Basic path, not all cases tested. |
 | Network diagnostics | TESTED | `ping`, `nslookup`, `netstat`, `http`. |
@@ -291,7 +299,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
-| README / build / install / compatibility docs | TESTED | Keep in sync with this file; installer still absent. |
+| README / build / install / compatibility docs | TESTED | Keep in sync with this file; `install` writes GPT/spiralfs but no bootloader yet. |
 | Architecture / syscall / driver / browser docs | TESTED | `docs/ARCHITECTURE.md` and per-subsystem pages. |
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
@@ -318,15 +326,15 @@ worthwhile.
 | Boot/firmware | 7 / 10 | No MSI, PIC/PIT rather than APIC/HPET |
 | Drivers | 4 / 10 | USB HID only, no mass storage, no GPU |
 | USB | 3 / 10 | No EHCI/hubs/hotplug |
-| Storage/filesystems | 2 / 10 | No partitions, no native writable FS, no installer |
-| Networking | 5 / 10 | Client TCP over IPv6; no real Wi-Fi, DHCPv6 or firewall |
+| Storage/filesystems | 6 / 10 | MBR/GPT, journalled spiralfs and an installer; root is still ramfs |
+| Networking | 6 / 10 | Client TCP over IPv6 and a stateless firewall; no real Wi-Fi, DHCPv6 or NAT |
 | Browser | 3 / 10 | No JavaScript, no WebP/SVG, subset CSS |
 | Graphics/desktop | 4 / 10 | Software rendering, one display |
 | Audio | 0 / 10 | Not implemented |
 | User space | 2 / 10 | No libc, no dynamic linking, no users |
 | Reliability | 4 / 10 | No fault injection, limited recovery |
 | Performance | 2 / 10 | Most numbers unmeasured |
-| Testing | 5 / 10 | No fuzzing, no sanitised kernel; four vCPUs boot, APs idle |
+| Testing | 6 / 10 | 98 in-kernel checks, four vCPUs boot and run AP work; no fuzzing |
 | Documentation | 6 / 10 | Accurate but incomplete |
 | Completeness | 2 / 10 | Many NOT STARTED items above |
 

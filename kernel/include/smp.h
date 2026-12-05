@@ -39,4 +39,16 @@ bool smp_send_ipi(int cpu);
 void smp_ipi(void);
 bool smp_selftest(void);
 
+/* A small work queue executed by the application processors.  The BSP queues
+ * a function and wakes the APs with an IPI; APs run jobs in their idle loop.
+ * Jobs run with interrupts enabled and may be interrupted, so they must not
+ * sleep or block.  smp_queue_work returns false on a one-CPU system or when
+ * the queue is full; it never silently drops work.  This is the foundation
+ * for per-CPU scheduling, not a process scheduler. */
+typedef void (*smp_work_fn)(void *arg);
+bool smp_queue_work(smp_work_fn fn, void *arg);
+uint64_t smp_work_done(void);
+uint32_t smp_work_cpu_mask(void);
+bool smp_work_selftest(void);
+
 #endif /* SPIRAL_SMP_H */

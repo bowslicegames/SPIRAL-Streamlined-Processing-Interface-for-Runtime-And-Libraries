@@ -7,6 +7,7 @@
 #pragma GCC optimize("Os")
 #endif
 #include "net6.h"
+#include "firewall.h"
 #include "net.h"
 #include "net_internal.h"
 
@@ -391,6 +392,13 @@ static bool emit_from(const uint8_t *src, const net6_addr_t *dst, uint8_t next,
                       uint8_t hop, const void *payload, size_t len,
                       const uint8_t *mac) {
     if (!dst || !payload || len + IP6_HDR > NET_FRAME_MAX) return false;
+    uint16_t sport = 0, dport = 0;
+    if ((next == 6 || next == 17) && len >= 4) {
+        const uint8_t *p = payload;
+        sport = (uint16_t)((p[0] << 8) | p[1]);
+        dport = (uint16_t)((p[2] << 8) | p[3]);
+    }
+    if (!fw_check6(FW_DIR_OUT, next, sport, dport)) return false;
     static uint8_t pkt[NET_FRAME_MAX];
     size_t total = IP6_HDR + len;
     ip6_hdr_t *h = (ip6_hdr_t *)pkt;
@@ -1049,7 +1057,7 @@ static void icmp6_input(const uint8_t src_mac[6], const ip6_hdr_t *ip,
         return;
     }
     if (type == ICMP6_ECHO_REQ) {
-        if (net_info()->firewall_icmp) return;
+        if (fw_icmp_blocked()) return;
         if (len < 8 || len > NET6_PAYLOAD) return;
         static uint8_t reply[NET6_PAYLOAD + 8];
         memcpy(reply, pkt, len);
@@ -1082,6 +1090,13 @@ void net6_input(const uint8_t src_mac[6], const uint8_t *pkt, size_t len) {
     memcpy(src.b, ip->src, 16);
     memcpy(dst.b, ip->dst, 16);
     if (!owns_addr(&dst) && !is_multicast(&dst)) return;
+    const uint8_t *fw_payload = pkt + IP6_HDR;
+    uint16_t fw_sport = 0, fw_dport = 0;
+    if ((ip->next == 6 || ip->next == 17) && plen >= 4) {
+        fw_sport = (uint16_t)((fw_payload[0] << 8) | fw_payload[1]);
+        fw_dport = (uint16_t)((fw_payload[2] << 8) | fw_payload[3]);
+    }
+    if (!fw_check6(FW_DIR_IN, ip->next, fw_sport, fw_dport)) return;
     info.rx_packets++;
     info.rx_bytes += plen;
     if (input_depth >= 3) return;

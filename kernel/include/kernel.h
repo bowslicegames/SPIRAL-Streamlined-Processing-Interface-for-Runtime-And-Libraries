@@ -28,6 +28,7 @@ typedef long off_t;
 #define ENOENT    2
 #define EINVAL   22
 #define ENOMEM   12
+#define EBUSY    16
 #define EFAULT   14
 #define EBADF     9
 #define EIO       5

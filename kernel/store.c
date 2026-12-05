@@ -371,6 +371,10 @@ static bool restore_detached(const hdr_t *h, uint32_t *applied) {
 /* -------------------------------------------------------------------- api */
 
 bool store_ready(void) { return st.ready; }
+int store_device(void) {
+    return st.ready ? store_dev : -1;
+}
+
 const store_info_t *store_info(void) { return &st; }
 
 uint64_t store_free_bytes(void) {
@@ -396,6 +400,25 @@ bool store_init(void) {
         return false;
     }
     store_dev = bd->index;
+    /* Snapshots live at raw sectors 0 and 16.  Refuse a partitioned disk
+     * instead of overwriting its MBR/GPT the first time a sync runs; an
+     * installed spiralfs volume is a data disk, not the live store. */
+    {
+        uint8_t sec[BLOCK_SECTOR];
+        bool partitioned = false;
+        if (block_read(store_dev, 0, 1, sec) &&
+            sec[510] == 0x55 && sec[511] == 0xAA) {
+            for (int i = 0; i < 4; i++)
+                if (sec[446 + i * 16 + 4]) partitioned = true;
+        }
+        if (!partitioned && block_read(store_dev, 1, 1, sec) &&
+            !memcmp(sec, "EFI PART", 8))
+            partitioned = true;
+        if (partitioned) {
+            set_error("partitioned disk");
+            return false;
+        }
+    }
     uint64_t disk_sectors = bd->sectors;
     if (disk_sectors > 0xFFFFFFFFu) disk_sectors = 0xFFFFFFFFu;
     st.sectors = (uint32_t)disk_sectors;

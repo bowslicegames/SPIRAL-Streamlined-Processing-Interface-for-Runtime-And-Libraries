@@ -75,8 +75,9 @@ workflow copies it to `spiral-os-<version>.iso` and boot-tests both paths from
 CD-ROM. The
 measured hardware baseline and the Windows comparison are in
 [docs/BASELINE.md](docs/BASELINE.md); the 32-section roadmap is in
-[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). There is no bare-metal
-installer.
+[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). The live image carries a disk
+installer (`install N yes`: GPT, spiralfs, tree copy), but it does not install
+a bootloader yet.
 
 ## What actually runs
 
@@ -159,7 +160,8 @@ one row at a time. A thousand idle presents produce zero frames.
   IP-over-WiFi path. The
   Network window shows the adapter, address, gateway/DNS, traffic and open
   sockets, and edits all of them: renew DHCP, set a static address/prefix and
-  gateway, set the resolver, toggle the inbound, outbound and ICMP firewall, ping a host,
+  gateway, set the resolver, toggle inbound, outbound and ICMP policy (the full
+  first-match rule table is edited with `fw`), ping a host,
   start/stop the file server and see its hit count. The machine can reach its
   own address and `127.0.0.1` through a loopback path, so the Browser can open
   the server it ships with and local programs can use local services. The same
@@ -242,7 +244,7 @@ editor use a few hundred KiB. Disk
 persistence, the editor's save toast, taskbar/launcher hit tests, minimising
 and restoring from the taskbar, and a Windows PE package installed through
 `app install` were exercised across reboots; `make test` now runs on spiral-vm
-and reports 87/87 checks in 150-200 ms of boot (including the kernel's own
+and reports 97/97 checks in 150-200 ms of boot (including the kernel's own
 W^X page permissions, SMEP, entropy quality, address-space reclamation, the
 ACPI processor list, the ticket spinlock, stack canaries and the kernel-thread
 wait queue), and
@@ -326,9 +328,12 @@ registry (single restart, rolling restart, shell survival) and the desktop,
 then reports:
 
 ```
-SELFTEST: PASS 87/87
+SELFTEST: PASS 97/97
 selftest: PASS
 ```
+
+With more than one vCPU the suite adds the AP work check and reports 98/98;
+`make test-smp` runs that configuration.
 
 `build/spiral.elf` is a 32-bit Multiboot 1 ELF that carries the 64-bit kernel
 as an embedded blob, so it is not a Linux `bzImage`: whatever loads it must be
@@ -501,8 +506,8 @@ The honest gaps, in rough priority order: browser integration for the
 JavaScript engine, mounting the journalled filesystem as the system root and
 supporting multiple disks, ELF
 dynamic linking, a PE DLL loader, ARM64 execution for iOS/Android native code,
-per-CPU scheduling (APs start, take IPIs and idle; processes still run on the
-bootstrap CPU), a real Wi-Fi radio driver, audio, an installer/OS-update path,
-upstream IPv6 routing and DHCPv6, a graphics stack (GPU acceleration and mode setting
+per-CPU process scheduling (APs start, take IPIs and run queued work; processes
+still run on the bootstrap CPU), a real Wi-Fi radio driver, audio, a bootloader
+installer/OS-update path, upstream IPv6 routing and DHCPv6, a graphics stack (GPU acceleration and mode setting
 beyond Bochs VBE), and a capability-based security model. None of these are
 claimed today.

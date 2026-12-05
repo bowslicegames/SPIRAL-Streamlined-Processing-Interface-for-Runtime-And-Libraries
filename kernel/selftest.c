@@ -10,6 +10,8 @@
 #include "net.h"
 #include "kthread.h"
 #include "net6.h"
+#include "firewall.h"
+#include "installer.h"
 #include "wifi.h"
 #include "baseline.h"
 #include "paging.h"
@@ -430,6 +432,13 @@ int selftest_run(bool verbose) {
           "format, create/write/read, committed replay, torn transaction dropped");
     check(js_selftest(), "JavaScript engine",
           "lexer, parser, closures, arrays, strings, exceptions");
+    if (smp_cpu_count() > 1)
+        check(smp_work_selftest(), "SMP: work on application processors",
+              "eight queued jobs complete on the APs");
+    check(installer_selftest(), "installer: GPT, spiralfs and tree copy",
+          "partition table, filesystem and imported files verified on a RAM disk");
+    check(fw_selftest(), "firewall: rules and packet drops",
+          "first match, prefixes, defaults, a real loopback drop");
     check(net6_tcp_selftest(), "TCP over IPv6",
           "handshake, in-order data, close, refused and reset paths");
     check(proc_stack_guard_checks() > 0, "process stacks: bottom guards",

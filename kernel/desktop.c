@@ -31,6 +31,7 @@
 #include "apps.h"
 #include "ata.h"
 #include "net.h"
+#include "firewall.h"
 #include "browser.h"
 
 #define PANEL_H    40
@@ -1668,12 +1669,15 @@ static void draw_net(window_t *w) {
     net_fw_in_btn = (rect_t){ left, y, 158, 22 };
     net_fw_icmp_btn = (rect_t){ left + 166, y, 148, 22 };
     net_fw_out_btn = (rect_t){ left + 322, y, 158, 22 };
-    ksnprintf(line, sizeof line, "Inbound: %s", n->firewall_in ? "blocked" : "open");
-    net_button(net_fw_in_btn, line, n->firewall_in ? 0x4a2a2a : 0x1d3a52);
-    ksnprintf(line, sizeof line, "ICMP: %s", n->firewall_icmp ? "blocked" : "allowed");
-    net_button(net_fw_icmp_btn, line, n->firewall_icmp ? 0x4a2a2a : 0x1d3a52);
-    ksnprintf(line, sizeof line, "Outbound: %s", n->firewall_out ? "blocked" : "open");
-    net_button(net_fw_out_btn, line, n->firewall_out ? 0x4a2a2a : 0x1d3a52);
+    bool in_blocked = !fw_default(FW_DIR_IN);
+    bool icmp_blocked = fw_icmp_blocked();
+    bool out_blocked = !fw_default(FW_DIR_OUT);
+    ksnprintf(line, sizeof line, "Inbound: %s", in_blocked ? "blocked" : "open");
+    net_button(net_fw_in_btn, line, in_blocked ? 0x4a2a2a : 0x1d3a52);
+    ksnprintf(line, sizeof line, "ICMP: %s", icmp_blocked ? "blocked" : "allowed");
+    net_button(net_fw_icmp_btn, line, icmp_blocked ? 0x4a2a2a : 0x1d3a52);
+    ksnprintf(line, sizeof line, "Outbound: %s", out_blocked ? "blocked" : "open");
+    net_button(net_fw_out_btn, line, out_blocked ? 0x4a2a2a : 0x1d3a52);
     y += 30;
 
     gfx_text(left, y, "PING", C_ACCENT2, 1); y += 13;
@@ -1800,18 +1804,21 @@ static void net_click(window_t *w, int x, int y) {
         return;
     }
     if (ui_hit(net_fw_in_btn, x, y)) {
-        net_set_firewall(!n->firewall_in, n->firewall_icmp);
-        toast(n->firewall_in ? "Inbound blocked" : "Inbound open");
+        bool block = fw_default(FW_DIR_IN);
+        net_set_firewall(block, fw_icmp_blocked());
+        toast(block ? "Inbound blocked" : "Inbound open");
         return;
     }
     if (ui_hit(net_fw_icmp_btn, x, y)) {
-        net_set_firewall(n->firewall_in, !n->firewall_icmp);
-        toast(n->firewall_icmp ? "ICMP blocked" : "ICMP allowed");
+        bool block = !fw_icmp_blocked();
+        net_set_firewall(!fw_default(FW_DIR_IN), block);
+        toast(block ? "ICMP blocked" : "ICMP allowed");
         return;
     }
     if (ui_hit(net_fw_out_btn, x, y)) {
-        net_set_firewall_out(!n->firewall_out);
-        toast(n->firewall_out ? "Outbound blocked" : "Outbound open");
+        bool block = fw_default(FW_DIR_OUT);
+        net_set_firewall_out(block);
+        toast(block ? "Outbound blocked" : "Outbound open");
         return;
     }
     if (ui_hit(net_ping_btn, x, y)) { net_do_ping(); return; }
