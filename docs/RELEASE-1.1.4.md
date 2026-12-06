@@ -13,9 +13,10 @@ A bootable installer, with a dual-boot option.
   checksum through unreal mode, and `bootshim.S` builds the same page tables
   the ISO's stage 1 builds before entering long mode at 16 MiB. The layout is
   documented in `kernel/include/bootdisk.h` and `docs/INSTALL.md`.
-- **Dual boot.** The dual form keeps every existing partition entry, saves the
-  disk's MBR verbatim, and appends Spiral's boot and root partitions after the
-  highest used LBA. The menu offers `1) Boot the installed Spiral OS` and
+- **Dual boot.** The dual form keeps the existing partition entries (up to the
+  16 the scanner maps; a larger table is refused rather than guessed at),
+  saves the disk's MBR verbatim, and appends Spiral's boot and root
+  partitions after the highest used LBA. The menu offers `1) Boot the installed Spiral OS` and
   `2) Previous bootloader`, which replays the saved MBR with the current
   partition table, so the system that was there keeps booting. The original
   table entry and its data are untouched (the install test checks both).
@@ -27,7 +28,9 @@ A bootable installer, with a dual-boot option.
 - **Installed volume at boot.** When a partitioned disk is present the live
   store stands down and `subsys.c` mounts the installed root read-write, so
   `sync`, `app install` and the desktop autosave persist to the disk the
-  machine booted from. `install N ...` detaches the live store before writing,
+  machine booted from. `mount`, `df` and `store` name that partition by its
+  real index (`/dev/hda2` whole-disk, `/dev/hda3` dual), and installing over
+  the running disk detaches the volume the way it detaches the store. `install N ...` detaches the live store before writing,
   so installing to the boot disk is no longer refused.
 - **`spiral-vm --boot-disk FILE`.** The first-party VMM can now start in real
   mode at 0000:7C00 and answer `int 10h/13h/15h/16h/1Ah`, so the boot chain is
@@ -47,10 +50,24 @@ installer's whole-disk, dual-MBR and dual-GPT paths on RAM disks.
 `make test-install`: `INSTALL: PASS (whole disk and dual boot install, boot and
 chainload)`. The same 64 MiB image was booted under QEMU 8.2 with SeaBIOS, in
 addition to `spiral-vm --boot-disk`; both printed the menu, both segment
-checksums, the kernel banner, `installed volume /dev/hda1` and
+checksums, the kernel banner, `installed volume /dev/hda2` and
 `conch shell ready`.
 
 ## Fixes
+
+- The installer's `verified` line now means what it says: every byte of the
+  menu, both segments and the saved MBR is read back from the disk and
+  compared, so a short write of the only component that draws the menu fails
+  the install instead of passing it.
+- A dual install onto a table with more used entries than the scanner maps is
+  refused with a message and writes nothing; before, the planner believed the
+  table ended at the sixteenth entry and could overwrite partitions and
+  produce an invalid GPT.
+- Stage 2 checks the header's CRC-32, so a header corrupted on the disk is
+  reported instead of used.
+- Stage 1 now reports to COM1 as well, and refuses to run if its patch field
+  is not the installer's `SPBT` signature, so a stray copy of the sector says
+  so rather than jumping into LBA 1.
 
 - The unreal-mode trampoline used a data descriptor with a 64 KiB limit and a
   code descriptor with the wrong default operand size, so the first high copy
@@ -68,8 +85,8 @@ checksums, the kernel banner, `installed volume /dev/hda1` and
 
 - The installed system boots through BIOS `int 13h`; UEFI machines still need
   the ISO's UEFI path, and `install` does not create an EFI system partition.
-- Dual boot appends partitions; it does not shrink an existing one, and it
-  offers one previous bootloader entry rather than a full menu of foreign
-  systems.
+- Dual boot appends partitions; it does not shrink an existing one, it
+  refuses a table with more than 16 used entries, and it offers one previous
+  bootloader entry rather than a full menu of foreign systems.
 - The kernel image must fit in the 4 MiB boot partition, and stage 2 and stage
   3 are capped at 8 KiB each by the build.

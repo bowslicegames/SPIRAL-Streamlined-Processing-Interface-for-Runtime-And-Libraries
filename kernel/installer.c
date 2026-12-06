@@ -266,7 +266,8 @@ static int install_root(block_dev_t *dev, const install_plan_t *p, fs_node *src,
 }
 
 /* Read the boot payload back and prove it is what stage 2 will load. */
-static int verify_boot(block_dev_t *dev, const install_plan_t *p, stream_t *out) {
+static int verify_boot(block_dev_t *dev, const install_plan_t *p,
+                       const uint8_t *orig_mbr, stream_t *out) {
     uint8_t sector[BLOCK_SECTOR];
     if (!dev->read(dev, p->boot_lba, 1, sector)) return -EIO;
     spiral_boot_hdr_t h;
@@ -293,6 +294,32 @@ static int verify_boot(block_dev_t *dev, const install_plan_t *p, stream_t *out)
         kfree(buf);
         if (sum != h.seg[i].sum) return -EINVAL;
     }
+    /* Stage 2 is the component that draws the menu, so a short write there
+     * would brick the disk with every other check passing.  Read it back and
+     * compare it with the blob, padding included. */
+    uint32_t menu_bytes = (uint32_t)(_binary_bootmenu_bin_end - _binary_bootmenu_bin_start);
+    uint32_t menu_total = SPIRAL_BOOT_STAGE2_SECTORS * BLOCK_SECTOR;
+    if (menu_bytes > menu_total) return -EINVAL;
+    uint8_t *menu = kzalloc(menu_total);
+    if (!menu) return -ENOMEM;
+    if (!dev->read(dev, p->boot_lba + 1, SPIRAL_BOOT_STAGE2_SECTORS, menu)) {
+        kfree(menu);
+        return -EIO;
+    }
+    bool menu_ok = !memcmp(menu, _binary_bootmenu_bin_start, menu_bytes);
+    for (uint32_t i = menu_bytes; menu_ok && i < menu_total; i++)
+        if (menu[i]) menu_ok = false;
+    kfree(menu);
+    if (!menu_ok) return -EINVAL;
+
+    /* The old MBR is what entry 2 runs, so it must be there byte for byte. */
+    if (h.flags & SPIRAL_BOOT_FLAG_PREVIOUS) {
+        uint8_t saved[BLOCK_SECTOR];
+        if (!h.orig_mbr_lba) return -EINVAL;
+        if (!dev->read(dev, h.orig_mbr_lba, 1, saved)) return -EIO;
+        if (!orig_mbr || memcmp(saved, orig_mbr, BLOCK_SECTOR)) return -EINVAL;
+    }
+
     uint8_t mbr[BLOCK_SECTOR];
     if (!dev->read(dev, 0, 1, mbr)) return -EIO;
     uint32_t code = (uint32_t)(_binary_bootmbr_bin_end - _binary_bootmbr_bin_start);
@@ -307,8 +334,11 @@ static int verify_boot(block_dev_t *dev, const install_plan_t *p, stream_t *out)
     memcpy(&patched, mbr + SPIRAL_MBR_PATCH_OFFSET, sizeof patched);
     if (patched != p->boot_lba) return -EINVAL;
     if (out)
-        stream_printf(out, "install: verified: boot header, %u segments, MBR stage 1\n",
-                      h.segments);
+        stream_printf(out,
+                      "install: verified: boot header, %u segments, menu %u B, "
+                      "MBR stage 1%s\n",
+                      h.segments, menu_bytes,
+                      (h.flags & SPIRAL_BOOT_FLAG_PREVIOUS) ? ", saved previous MBR" : "");
     return 0;
 }
 
@@ -325,7 +355,8 @@ int installer_install(block_dev_t *dev, installer_mode_t mode, fs_node *src,
 
     part_entry_t existing[PART_MAX];
     bool gpt = false;
-    int have = part_scan(dev, existing, PART_MAX, &gpt);
+    uint32_t used_total = 0;
+    int have = part_scan_full(dev, existing, PART_MAX, &gpt, &used_total);
 
     install_plan_t plan;
     uint8_t orig_mbr[BLOCK_SECTOR];
@@ -334,8 +365,32 @@ int installer_install(block_dev_t *dev, installer_mode_t mode, fs_node *src,
 
     if (mode == INSTALLER_DUAL) {
         if (have <= 0) return have < 0 ? have : -EINVAL;
+        /* Where the table ends decides where Spiral's partitions go.  If the
+         * table has more entries than the scan buffer holds, the planner
+         * would place them inside an entry it never saw, so refuse instead
+         * of writing. */
+        if (used_total > (uint32_t)PART_MAX) {
+            if (out)
+                stream_printf(out,
+                              "install: the disk's table has %u used entries and this "
+                              "installer can map %d; nothing was written.\n"
+                              "install: erase the disk with 'install N yes', or free "
+                              "entries first.\n",
+                              (unsigned)used_total, PART_MAX);
+            return -ENOSPC;
+        }
         if (!dev->read(dev, 0, 1, orig_mbr)) return -EIO;
         rc = plan_dual(dev, &plan, existing, have, gpt);
+        if (rc == -ENOSPC) {
+            if (out)
+                stream_printf(out,
+                              "install: no room: the disk has %llu MiB and Spiral "
+                              "needs %llu MiB at the end; nothing was written.\n",
+                              (unsigned long long)(dev->sectors / 2048),
+                              (unsigned long long)((BOOT_PART_SECTORS +
+                                                    ROOT_PART_MIN + 2048) / 2048));
+            return rc;
+        }
         if (rc < 0) return rc;
         part_entry_t add[2];
         memset(add, 0, sizeof add);
@@ -387,7 +442,7 @@ int installer_install(block_dev_t *dev, installer_mode_t mode, fs_node *src,
     if (rc < 0) { kprintf("  install: root volume: %d\n", rc); return rc; }
     rc = write_boot_mbr(dev, &plan);
     if (rc < 0) { kprintf("  install: MBR stage 1: %d\n", rc); return rc; }
-    rc = verify_boot(dev, &plan, out);
+    rc = verify_boot(dev, &plan, plan.dual ? orig_mbr : NULL, out);
     if (rc < 0) { kprintf("  install: verification: %d\n", rc); return rc; }
 
     if (out) {
@@ -417,11 +472,14 @@ static struct {
 } vol;
 
 bool installer_volume_ready(void) { return vol.ready; }
+int installer_volume_device(void) { return vol.ready ? vol.dev : -1; }
+uint64_t installer_volume_bytes(void) { return vol.ready ? vol.sectors * BLOCK_SECTOR : 0; }
 const char *installer_volume_path(void) { return vol.ready ? vol.path : "none"; }
 
 /* The installed root is the partition whose first sector is a spiralfs
  * superblock and whose /etc/install.conf carries the install marker. */
-bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors) {
+bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors,
+                          int *part_no) {
     if (!dev) return false;
     part_entry_t parts[PART_MAX];
     bool gpt = false;
@@ -436,6 +494,7 @@ bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors) {
         if (got > 0 && !memcmp(conf, INSTALL_HEADER, sizeof INSTALL_HEADER - 1)) {
             if (lba) *lba = parts[i].start_lba;
             if (sectors) *sectors = parts[i].sectors;
+            if (part_no) *part_no = i + 1;
             return true;
         }
     }
@@ -445,7 +504,8 @@ bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors) {
 bool installer_boot_volume(block_dev_t *dev) {
     if (!dev || vol.ready) return false;
     uint64_t lba, sectors;
-    if (!installer_find_volume(dev, &lba, &sectors)) return false;
+    int part_no = 1;
+    if (!installer_find_volume(dev, &lba, &sectors, &part_no)) return false;
 
     spiralfs_t *fs = spiralfs_mount(dev, lba, sectors);
     if (!fs) return false;
@@ -469,8 +529,16 @@ bool installer_boot_volume(block_dev_t *dev) {
     vol.fs = fs;
     vol.synced = fs_changes();
     vol.last_tick = arch_ticks_ms();
-    ksnprintf(vol.path, sizeof vol.path, "%s%u", dev->name, 1);
+    ksnprintf(vol.path, sizeof vol.path, "%s%d", dev->name, part_no);
     return true;
+}
+
+void installer_volume_close(void) {
+    if (!vol.ready) return;
+    if (vol.fs) spiralfs_unmount(vol.fs);
+    vol.fs = NULL;
+    vol.ready = false;
+    vol.path[0] = 0;
 }
 
 bool installer_sync_volume(bool force) {
@@ -699,7 +767,7 @@ static bool install_case(installer_mode_t mode, bool seed_gpt, const char **why)
     /* The volume is findable the way the boot path finds it. */
     step = "installed-volume discovery";
     uint64_t found_lba = 0, found_len = 0;
-    if (!installer_find_volume(&dev, &found_lba, &found_len)) goto done;
+    if (!installer_find_volume(&dev, &found_lba, &found_len, NULL)) goto done;
     if (found_lba != root_lba || found_len != root_len) goto done;
 
     step = "ok";
@@ -707,6 +775,117 @@ static bool install_case(installer_mode_t mode, bool seed_gpt, const char **why)
 done:
     *why = step;
     if (src) fs_free_tree(src);
+    kfree(mem);
+    return ok;
+}
+
+
+/* A table with more used entries than the scan buffer holds: the installer
+ * cannot see where the table ends, so it must refuse and leave the disk
+ * exactly as it was.  Guessing is what put Spiral's partitions inside a
+ * partition it never read. */
+static bool table_limit_case(const char **why) {
+    const char *step = "allocate the RAM disk";
+    uint8_t *mem = kzalloc((size_t)INSTALL_TEST_SECTORS * BLOCK_SECTOR);
+    uint8_t *array = NULL;
+    fs_node *src = NULL;
+    bool ok = false;
+    if (!mem) goto done;
+    block_dev_t dev;
+    memset(&dev, 0, sizeof dev);
+    dev.sector_size = BLOCK_SECTOR;
+    dev.sectors = INSTALL_TEST_SECTORS;
+    dev.index = -1;
+    dev.priv = mem;
+    dev.read = ram_read;
+    dev.write = ram_write;
+    dev.flush = ram_flush;
+    strncpy(dev.name, "ram0", sizeof dev.name - 1);
+
+    step = "seed 16 partitions";
+    part_entry_t seed[PART_MAX];
+    memset(seed, 0, sizeof seed);
+    for (int i = 0; i < PART_MAX; i++) {
+        seed[i].start_lba = INSTALL_FOREIGN_LBA + (uint64_t)i * 128;
+        seed[i].sectors = 128;
+        seed[i].type = 0x83;
+        ksnprintf(seed[i].name, sizeof seed[i].name, "P%d", i + 1);
+    }
+    if (part_write(&dev, seed, PART_MAX) != 0) goto done;
+
+    /* Fill half of the 128 slots so the on-disk table really is larger than
+     * PART_MAX, with a valid array CRC. */
+    step = "extend the table past what the installer maps";
+    uint8_t hdr[BLOCK_SECTOR];
+    if (!ram_read(&dev, 1, 1, hdr)) goto done;
+    uint64_t entries_lba = 0;
+    for (int i = 0; i < 8; i++) entries_lba |= (uint64_t)hdr[72 + i] << (i * 8);
+    uint32_t entry_size = get32(hdr + 84);
+    uint32_t entry_count = get32(hdr + 80);
+    uint32_t array_sectors = (entry_count * entry_size + BLOCK_SECTOR - 1) / BLOCK_SECTOR;
+    if (entries_lba == 0 || array_sectors == 0 || array_sectors > 64) goto done;
+    array = kzalloc((size_t)array_sectors * BLOCK_SECTOR);
+    if (!array) goto done;
+    for (uint32_t i = 0; i < array_sectors; i++)
+        if (!ram_read(&dev, entries_lba + i, 1, array + (size_t)i * BLOCK_SECTOR))
+            goto done;
+    for (uint32_t i = PART_MAX; i < 32; i++) {
+        uint8_t *e = array + (size_t)i * entry_size;
+        memset(e, 0, entry_size);
+        e[0] = 0x83;                       /* not a GUID, but nonzero */
+        uint64_t first = INSTALL_FOREIGN_LBA + (uint64_t)i * 128, last = first + 127;
+        for (int k = 0; k < 8; k++) {
+            e[32 + k] = (uint8_t)(first >> (k * 8));
+            e[40 + k] = (uint8_t)(last >> (k * 8));
+        }
+    }
+    uint32_t crc = part_crc32(array, (size_t)array_sectors * BLOCK_SECTOR);
+    for (uint32_t i = 0; i < array_sectors; i++)
+        if (!ram_write(&dev, entries_lba + i, 1, array + (size_t)i * BLOCK_SECTOR))
+            goto done;
+    for (int i = 0; i < 4; i++) hdr[88 + i] = (uint8_t)(crc >> (i * 8));
+    for (int i = 0; i < 4; i++) hdr[16 + i] = 0;
+    uint32_t hcrc = part_crc32(hdr, 92);
+    for (int i = 0; i < 4; i++) hdr[16 + i] = (uint8_t)(hcrc >> (i * 8));
+    if (!ram_write(&dev, 1, 1, hdr)) goto done;
+
+    step = "the table really is larger than PART_MAX";
+    part_entry_t got[PART_MAX];
+    bool gpt = false;
+    uint32_t used = 0;
+    int n = part_scan_full(&dev, got, PART_MAX, &gpt, &used);
+    if (n != PART_MAX || used != 32) {
+        kprintf("  install: table limit: scan %d used %u\n", n, (unsigned)used);
+        goto done;
+    }
+
+    uint8_t before[BLOCK_SECTOR], after[BLOCK_SECTOR];
+    if (!ram_read(&dev, 0, 1, before)) goto done;
+
+    step = "allocate a source tree";
+    src = fs_alloc_root();
+    if (!src) goto done;
+
+    step = "installer refuses the table";
+    int rc = installer_install(&dev, INSTALLER_DUAL, src, NULL);
+    if (rc != -ENOSPC) {
+        kprintf("  install: table limit: install returned %d\n", rc);
+        goto done;
+    }
+    step = "nothing was written";
+    if (!ram_read(&dev, 0, 1, after)) goto done;
+    if (memcmp(before, after, BLOCK_SECTOR)) goto done;
+    if (!ram_read(&dev, 1, 1, after)) goto done;
+    if (memcmp(hdr, after, 92)) goto done;
+    if (!ram_read(&dev, entries_lba, 1, after)) goto done;
+    if (memcmp(array, after, BLOCK_SECTOR)) goto done;
+
+    step = "ok";
+    ok = true;
+done:
+    *why = step;
+    if (src) fs_free_tree(src);
+    kfree(array);
     kfree(mem);
     return ok;
 }
@@ -725,10 +904,15 @@ bool installer_selftest(void) {
         kprintf("  install: dual boot on GPT: %s\n", why ? why : "?");
         return false;
     }
+    if (!table_limit_case(&why)) {
+        kprintf("  install: table larger than PART_MAX: %s\n", why ? why : "?");
+        return false;
+    }
     return true;
 }
 
 #else
+
 
 bool installer_selftest(void) { return true; }
 

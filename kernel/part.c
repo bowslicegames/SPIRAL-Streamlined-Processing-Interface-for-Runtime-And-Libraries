@@ -194,7 +194,7 @@ static void gpt_name_unpack(const uint8_t *src, char *dst, size_t cap) {
 /* Parse one GPT header (at header_lba) and its entry array.  Returns the
  * number of usable entries or a negative errno. */
 static int gpt_parse(block_dev_t *dev, uint64_t header_lba, part_entry_t *out,
-                     int max, uint32_t *seq_out) {
+                     int max, uint32_t *seq_out, uint32_t *used_out) {
     uint8_t header[SECTOR];
     if (!sector_read(dev, header_lba, header)) return -EIO;
 
@@ -231,7 +231,8 @@ static int gpt_parse(block_dev_t *dev, uint64_t header_lba, part_entry_t *out,
     }
 
     int n = 0;
-    for (uint32_t i = 0; i < h.entry_count && n < max; i++) {
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < h.entry_count; i++) {
         const uint8_t *e = array + (size_t)i * h.entry_size;
         if (all_zero(e, 16)) continue;                  /* unused slot */
         uint64_t first = rd64(e + 32);
@@ -241,6 +242,11 @@ static int gpt_parse(block_dev_t *dev, uint64_t header_lba, part_entry_t *out,
             kfree(array);
             return -EINVAL;
         }
+        used++;
+        /* The caller's buffer can be smaller than the table; `used` still
+         * counts every entry so a planner can refuse instead of guessing
+         * that it has seen the whole table. */
+        if (n >= max) continue;
         out[n].start_lba = first;
         out[n].sectors = last - first + 1;
         out[n].type = gpt_type_to_mbr(e);
@@ -250,6 +256,7 @@ static int gpt_parse(block_dev_t *dev, uint64_t header_lba, part_entry_t *out,
         n++;
     }
     kfree(array);
+    if (used_out) *used_out = used;
 
     /* Reject overlapping partitions. */
     for (int i = 0; i < n; i++) {
@@ -298,9 +305,11 @@ static int mbr_parse(const uint8_t *mbr, uint64_t total, part_entry_t *out, int 
 
 /* --------------------------------------------------------------- public */
 
-int part_scan(block_dev_t *dev, part_entry_t *out, int max, bool *table_gpt) {
+int part_scan_full(block_dev_t *dev, part_entry_t *out, int max, bool *table_gpt,
+                   uint32_t *used_total) {
     if (!dev || !out || max <= 0) return -EINVAL;
     if (table_gpt) *table_gpt = false;
+    if (used_total) *used_total = 0;
 
     uint8_t mbr[SECTOR];
     if (!sector_read(dev, 0, mbr)) return -EIO;
@@ -313,17 +322,23 @@ int part_scan(block_dev_t *dev, part_entry_t *out, int max, bool *table_gpt) {
     }
 
     if (protective) {
-        int n = gpt_parse(dev, 1, out, max, NULL);
+        int n = gpt_parse(dev, 1, out, max, NULL, used_total);
         if (n < 0) {
             /* The primary header is unusable: use the backup copy. */
-            n = gpt_parse(dev, dev->sectors - 1, out, max, NULL);
+            n = gpt_parse(dev, dev->sectors - 1, out, max, NULL, used_total);
         }
         if (n < 0) return n;
         if (table_gpt) *table_gpt = true;
         return n;
     }
 
-    return mbr_parse(mbr, dev->sectors, out, max);
+    int n = mbr_parse(mbr, dev->sectors, out, max);
+    if (n >= 0 && used_total) *used_total = (uint32_t)n;
+    return n;
+}
+
+int part_scan(block_dev_t *dev, part_entry_t *out, int max, bool *table_gpt) {
+    return part_scan_full(dev, out, max, table_gpt, NULL);
 }
 
 int part_write(block_dev_t *dev, const part_entry_t *parts, int n) {

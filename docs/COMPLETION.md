@@ -39,7 +39,7 @@ make test-fwcfg           # the APPS_TAR host inbox
   `PREVIOUS-BOOTLOADER` when `2` is typed at the menu. The same images were
   booted under QEMU 8.2 with SeaBIOS (`-drive if=ide`, 512 MiB): the serial log
   shows `Spiral boot menu`, `boot: segment loaded` twice,
-  `boot: entering the kernel`, `installed volume /dev/hda1: root filesystem
+  `boot: entering the kernel`, `installed volume /dev/hda2: root filesystem
   loaded from the disk` and `conch shell ready`, and 511 MiB is reported as
   the machine size. Both disk boots were also run with `spiral-vm
   --boot-disk`, which starts in real mode and emulates the BIOS interrupts the
@@ -182,7 +182,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Crash recovery / journalling | TESTED | `spiralfs_selftest`: committed journal replay and torn transaction dropped. |
 | Large files / long names / indexing | IN PROGRESS | Name lengths are bounded; no directory index. |
 | Writable native filesystem on a partition | TESTED | `spiralfs` journals and replays; the installer writes it to a partition and verifies a clean remount. The live root/`/home` still use disk snapshots. |
-| Installer | TESTED | `install N yes` writes the partitions, a spiralfs root and the whole boot chain (stage 1 MBR, stage-2 menu, stage-3 shim, kernel), then reads the header and both segment descriptors back and reports `install: bootable`; `install N dual yes` keeps every existing partition entry and the disk's MBR and appends Spiral's two partitions. `installer_selftest` covers whole-disk, dual-MBR and dual-GPT on RAM disks, and `make test-install` installs on a blank disk, boots it (menu, both segment checksums, `installed volume /dev/hda1`, `conch shell ready`), then installs beside a fake previous bootloader and checks that entry 1 boots Spiral while entry 2 runs the old MBR and not Spiral. The same image also booted under QEMU/SeaBIOS. Live store detaches before an install to the boot disk. Limits: BIOS `int 13h` only, no shrinking of existing partitions, one previous-bootloader entry. |
+| Installer | TESTED | `install N yes` writes the partitions, a spiralfs root and the whole boot chain (stage 1 MBR, stage-2 menu, stage-3 shim, kernel), then reads the header, every menu sector, both segments and the saved MBR back from the disk and reports `install: bootable`; `install N dual yes` keeps the existing partition entries (up to 16; a larger table is refused, `install: the disk's table has 20 used entries and this installer can map 16`) and the disk's MBR, and appends Spiral's two partitions. `installer_selftest` covers whole-disk, dual-MBR, dual-GPT and a 32-entry table (refused, disk unchanged) on RAM disks, and `make test-install` installs on a blank disk, boots it (menu, both segment checksums, `installed volume /dev/hda2`, `conch shell ready`), then installs beside a fake previous bootloader and checks that entry 1 boots Spiral while entry 2 runs the old MBR and not Spiral. The same image also booted under QEMU/SeaBIOS. On the booted system `mount`, `df` and `store` name the installed partition by its index (`spiralfs on / type spiralfs (hda2, installed volume, read-write)`). Live store detaches before an install to the boot disk. Limits: BIOS `int 13h` only, no shrinking of existing partitions, one previous-bootloader entry. |
 
 ## 6. USB and peripherals
 
@@ -318,7 +318,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
-| README / build / install / compatibility docs | TESTED | Keep in sync with this file; the installer, its two layouts, the boot chain and the test procedure are documented in [INSTALL.md](INSTALL.md). |
+| README / build / install / compatibility docs | TESTED | Keep in sync with this file; the installer, its two layouts, the boot chain, its verification and the test procedure are documented in [INSTALL.md](INSTALL.md). |
 | Architecture / syscall / driver / browser docs | TESTED | `docs/ARCHITECTURE.md` and per-subsystem pages. |
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |

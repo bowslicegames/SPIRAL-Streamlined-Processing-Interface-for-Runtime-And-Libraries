@@ -14,6 +14,10 @@ VM=build/spiral-vm
 WORK=$(mktemp -d /tmp/spiral-install.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
+# spiral-vm is a KVM VMM, so this needs /dev/kvm; say so instead of failing
+# inside the first boot.
+[ -r /dev/kvm ] || { echo 'install test: no /dev/kvm, skipping the boot test' >&2; exit 2; }
+
 command -v cc >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 || {
     echo 'install test: need cc and objcopy to build the fake previous bootloader' >&2
     exit 2
@@ -84,11 +88,18 @@ install_onto() {
 boot_disk() {
     disk=$1
     keys=${2:-}
-    if [ -n "$keys" ]; then
+    late=${3:-}
+    if [ -n "$keys" ] || [ -n "$late" ]; then
         {
             sleep 1
             printf '%s' "$keys"
-            sleep 8
+            if [ -n "$late" ]; then
+                sleep 9
+                printf '%s\n' "$late"
+                sleep 3
+            else
+                sleep 8
+            fi
         } | timeout 40 "$VM" --boot-disk "$disk" -m 512M -display none \
             -serial stdio --timeout 25 2>&1 || true
     else
@@ -107,14 +118,18 @@ log=$WORK/whole-install.log
 truncate -s 64M "$WORK/whole.img"
 install_onto "$WORK/whole.img" 'install 0 yes' "$log"
 have 'install: bootable' 'whole-disk install did not report a bootable disk'
-have 'install: verified: boot header, 2 segments, MBR stage 1' \
+have 'install: verified: boot header, 2 segments' \
     'whole-disk install did not verify what it wrote'
 
 log=$WORK/whole-boot.log
-boot_disk "$WORK/whole.img" | tr -d '\r' >"$log"
+boot_disk "$WORK/whole.img" "" 'mount; df; store' | tr -d '\r' >"$log"
 have 'Spiral boot menu' 'the installed disk did not run the stage-2 menu'
 have 'boot: segment loaded' 'stage 2 did not load the kernel image'
-have 'installed volume /dev/hda1' 'the booted system did not use the installed volume'
+have 'installed volume /dev/hda2' 'the booted system did not use the installed volume'
+have 'spiralfs on / type spiralfs (hda2, installed volume, read-write)' \
+    'mount did not report the installed volume as the root filesystem'
+have '(installed volume hda2, writable)' 'df did not report the installed volume'
+have 'store: installed volume /dev/hda2' 'store denied the disk the system booted from'
 have 'conch shell ready' 'the installed disk did not reach the shell'
 echo 'install: whole-disk boot OK'
 
@@ -145,6 +160,7 @@ marker=$(dd if="$WORK/dual.img" bs=1 skip=$((2048 * 512 + 4)) count=12 status=no
 log=$WORK/dual-default.log
 boot_disk "$WORK/dual.img" | tr -d '\r' >"$log"
 have '2) Previous bootloader' 'the menu did not offer the previous bootloader'
+have 'installed volume /dev/hda3' 'the dual-boot system did not use its root partition'
 have 'conch shell ready' 'the default menu entry did not boot Spiral'
 
 log=$WORK/dual-entry2.log

@@ -66,6 +66,24 @@ _menu_start:
     jz  fail_magic
     cmpl $2, %eax
     ja  fail_magic
+    /* The header carries a CRC-32 of its own bytes; the magic above cannot
+     * catch a header that was corrupted in place. */
+    movl $0xFFFFFFFF, %ebx
+    movl $148, %ecx
+    movw $hdr, %si
+1:  movzbl (%si), %eax
+    xorl %eax, %ebx
+    movl $8, %edx
+2:  shrl $1, %ebx
+    jnc  3f
+    xorl $0xEDB88320, %ebx
+3:  decl %edx
+    jnz  2b
+    incw %si
+    loop 1b
+    notl %ebx
+    cmpl hdr+H_CRC, %ebx
+    jne fail_magic
 
     movw $msg_menu, %si
     call puts

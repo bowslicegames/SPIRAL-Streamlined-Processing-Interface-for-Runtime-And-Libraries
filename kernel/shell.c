@@ -529,6 +529,13 @@ static int b_install(int argc, char **argv, stream_t *in, stream_t *out,
         store_detach();
         stream_printf(out, "install: detached the live store from %s\n", bd->name);
     }
+    /* Same for the installed root: the mount would otherwise keep writing
+     * through a filesystem handle whose partition the installer is about to
+     * replace. */
+    if (installer_volume_device() == idx) {
+        installer_volume_close();
+        stream_printf(out, "install: detached the installed volume from %s\n", bd->name);
+    }
     int rc = installer_install((block_dev_t *)bd,
                                dual ? INSTALLER_DUAL : INSTALLER_WHOLE,
                                fs_root(), out);
@@ -1153,6 +1160,12 @@ static int b_df(int argc, char **argv, stream_t *in, stream_t *out, stream_t *er
     human_size(human, sizeof human, fs_usage(fs_root()));
     stream_printf(out, "Filesystem     Size  Mounted on\n");
     stream_printf(out, "ramfs        %6s  /  (live tree, initrd + disk snapshot)\n", human);
+    if (installer_volume_ready()) {
+        human_size(human, sizeof human, installer_volume_bytes());
+        stream_printf(out, "spiralfs     %6s  /  (installed volume %s, writable)\n",
+                      human, installer_volume_path());
+        return 0;
+    }
     if (store_ready()) {
         const store_info_t *s = store_info();
         human_size(human, sizeof human, s->capacity_bytes);
@@ -1206,6 +1219,16 @@ static int b_platform(int argc, char **argv, stream_t *in, stream_t *out, stream
 static int b_store(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in; (void)err;
     const store_info_t *s = store_info();
+    if (installer_volume_ready()) {
+        char human[32];
+        human_size(human, sizeof human, installer_volume_bytes());
+        stream_printf(out, "store: installed volume /dev/%s  (%s, spiralfs on the boot disk)\n",
+                      installer_volume_path(), human);
+        stream_printf(out, "  sync       on 'sync', on halt and every 4 s while the tree changes\n");
+        stream_printf(out, "  mutated    %lu filesystem operations since boot\n",
+                      (unsigned long)fs_changes());
+        return 0;
+    }
     if (!store_ready()) {
         stream_printf(out, "store: no disk (ramfs only, nothing survives a reboot)\n");
         return 0;
@@ -1650,7 +1673,10 @@ static int b_date(int argc, char **argv, stream_t *in, stream_t *out, stream_t *
 static int b_mount(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in; (void)err;
     stream_printf(out, "ramfs on / type ramfs (live tree; initrd is the boot seed)\n");
-    if (store_ready())
+    if (installer_volume_ready())
+        stream_printf(out, "spiralfs on / type spiralfs (%s, installed volume, read-write)\n",
+                      installer_volume_path());
+    else if (store_ready())
         stream_printf(out, "ata0 on / type spiral-store (two-slot snapshot, crc32)\n");
     else
         stream_printf(out, "ata0 not mounted (no ATA disk)\n");

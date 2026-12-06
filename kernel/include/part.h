@@ -31,6 +31,13 @@ typedef struct {
  * negative errno.  `table_gpt` reports which scheme was accepted. */
 int  part_scan(block_dev_t *dev, part_entry_t *out, int max, bool *table_gpt);
 
+/* Same, but `used_total` always receives the number of used entries in the
+ * table, even when it is larger than `max` and the tail did not fit.  A
+ * caller that plans where to put new partitions must check it: with only the
+ * first `max` entries it cannot know where the table ends. */
+int  part_scan_full(block_dev_t *dev, part_entry_t *out, int max, bool *table_gpt,
+                    uint32_t *used_total);
+
 /* Replace the table with `n` entries.  Writes a protective MBR plus a primary
  * and backup GPT when n > 4, otherwise a classic MBR. */
 int  part_write(block_dev_t *dev, const part_entry_t *parts, int n);

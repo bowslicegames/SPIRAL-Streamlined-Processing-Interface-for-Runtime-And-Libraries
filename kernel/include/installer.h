@@ -35,6 +35,7 @@ void        installer_volume_tick(void);
 const char *installer_volume_path(void);
 
 /* Locate the installed root without mounting it as the live root. */
-bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors);
+bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors,
+                          int *part_no);
 
 #endif /* SPIRAL_INSTALLER_H */
