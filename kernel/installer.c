@@ -372,16 +372,28 @@ int installer_install(block_dev_t *dev, installer_mode_t mode, fs_node *src,
     int rc;
 
     if (mode == INSTALLER_DUAL) {
-        if (have <= 0) return have < 0 ? have : -EINVAL;
-        /* Where the table ends decides where Spiral's partitions go.  If the
-         * table has more entries than the scan buffer holds, the planner
-         * would place them inside an entry it never saw, so refuse instead
-         * of writing. */
-        if (used_total > (uint32_t)PART_MAX) {
+        if (have <= 0) {
+            if (out)
+                stream_printf(out, have == 0
+                              ? "install: %s has no partitions to keep; dual boot needs "
+                                "an existing table. 'install %d yes' installs on the "
+                                "whole disk.\n"
+                              : "install: %s has no readable partition table; dual boot "
+                                "needs one. 'install %d yes' installs on the whole "
+                                "disk.\n",
+                              dev->name, dev->index);
+            return have < 0 ? have : -EINVAL;
+        }
+        /* Where the table ends decides where Spiral's partitions go, and the
+         * boot scan has to be able to map the result: dual boot adds two
+         * entries.  If it could not, the install would "succeed" and then
+         * boot from the ramfs because its root sits past the map. */
+        if (used_total + 2 > (uint32_t)PART_MAX) {
             if (out)
                 stream_printf(out,
-                              "install: the disk's table has %u used entries and this "
-                              "installer can map %d; nothing was written.\n"
+                              "install: the disk's table has %u used entries and dual "
+                              "boot adds 2; this kernel maps %d, so the installed root "
+                              "would not be found at boot. Nothing was written.\n"
                               "install: erase the disk with 'install N yes', or free "
                               "entries first.\n",
                               (unsigned)used_total, PART_MAX);
@@ -514,8 +526,8 @@ bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors,
         /* The root may well be in the part of the table this kernel cannot
          * map, so say why the boot stays on the ramfs instead of leaving a
          * generic 'no disk' message. */
-        kprintf("[warn] installed volume: %s has %u used table entries and this "
-                "kernel maps %d, so the root was not found\n",
+        kprintf("\033[1;33m[warn]\033[0m installed volume: %s has %u used table "
+                "entries and this kernel maps %d, so the root was not found\n",
                 dev->name, (unsigned)used, PART_MAX);
         return false;
     }
@@ -824,7 +836,7 @@ done:
  * cannot see where the table ends, so it must refuse and leave the disk
  * exactly as it was.  Guessing is what put Spiral's partitions inside a
  * partition it never read. */
-static bool table_limit_case(const char **why) {
+static bool table_limit_case(uint32_t used_entries, const char **why) {
     const char *step = "allocate the RAM disk";
     uint8_t *mem = kzalloc((size_t)INSTALL_TEST_SECTORS * BLOCK_SECTOR);
     uint8_t *array = NULL;
@@ -842,16 +854,17 @@ static bool table_limit_case(const char **why) {
     dev.flush = ram_flush;
     strncpy(dev.name, "ram0", sizeof dev.name - 1);
 
-    step = "seed 16 partitions";
+    step = "seed the existing partitions";
     part_entry_t seed[PART_MAX];
     memset(seed, 0, sizeof seed);
-    for (int i = 0; i < PART_MAX; i++) {
+    int seeded = used_entries < PART_MAX ? (int)used_entries : PART_MAX;
+    for (int i = 0; i < seeded; i++) {
         seed[i].start_lba = INSTALL_FOREIGN_LBA + (uint64_t)i * 128;
         seed[i].sectors = 128;
         seed[i].type = 0x83;
         ksnprintf(seed[i].name, sizeof seed[i].name, "P%d", i + 1);
     }
-    if (part_write(&dev, seed, PART_MAX) != 0) goto done;
+    if (part_write(&dev, seed, seeded) != 0) goto done;
 
     /* Fill half of the 128 slots so the on-disk table really is larger than
      * PART_MAX, with a valid array CRC. */
@@ -869,7 +882,7 @@ static bool table_limit_case(const char **why) {
     for (uint32_t i = 0; i < array_sectors; i++)
         if (!ram_read(&dev, entries_lba + i, 1, array + (size_t)i * BLOCK_SECTOR))
             goto done;
-    for (uint32_t i = PART_MAX; i < 32; i++) {
+    for (uint32_t i = PART_MAX; i < used_entries; i++) {
         uint8_t *e = array + (size_t)i * entry_size;
         memset(e, 0, entry_size);
         e[0] = 0x83;                       /* not a GUID, but nonzero */
@@ -894,8 +907,10 @@ static bool table_limit_case(const char **why) {
     bool gpt = false;
     uint32_t used = 0;
     int n = part_scan_full(&dev, got, PART_MAX, &gpt, &used);
-    if (n != PART_MAX || used != 32) {
-        kprintf("  install: table limit: scan %d used %u\n", n, (unsigned)used);
+    int want_n = used_entries < PART_MAX ? (int)used_entries : PART_MAX;
+    if (n != want_n || used != used_entries) {
+        kprintf("  install: table limit: scan %d used %u (wanted %u)\n", n,
+                (unsigned)used, (unsigned)used_entries);
         goto done;
     }
 
@@ -1001,9 +1016,15 @@ bool installer_selftest(void) {
         kprintf("  install: dual boot on GPT: %s\n", why ? why : "?");
         return false;
     }
-    if (!table_limit_case(&why)) {
-        kprintf("  install: table larger than PART_MAX: %s\n", why ? why : "?");
-        return false;
+    /* Dual boot adds two entries to what the boot scan must map, so 15 and
+     * 16 used entries must be refused as well as a table past PART_MAX. */
+    static const uint32_t limits[] = { PART_MAX - 1, PART_MAX, PART_MAX + 16 };
+    for (unsigned i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+        if (!table_limit_case(limits[i], &why)) {
+            kprintf("  install: table with %u used entries: %s\n",
+                    (unsigned)limits[i], why ? why : "?");
+            return false;
+        }
     }
     if (!mbr_slots_case(&why)) {
         kprintf("  install: full MBR: %s\n", why ? why : "?");

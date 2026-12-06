@@ -13,10 +13,10 @@ A bootable installer, with a dual-boot option.
   checksum through unreal mode, and `bootshim.S` builds the same page tables
   the ISO's stage 1 builds before entering long mode at 16 MiB. The layout is
   documented in `kernel/include/bootdisk.h` and `docs/INSTALL.md`.
-- **Dual boot.** The dual form keeps the existing partition entries (up to the
-  16 the scanner maps; a larger table is refused rather than guessed at),
-  saves the disk's MBR verbatim, and appends Spiral's boot and root
-  partitions after the highest used LBA. The menu offers `1) Boot the installed Spiral OS` and
+- **Dual boot.** The dual form keeps the existing partition entries, saves the
+  disk's MBR verbatim, and appends Spiral's boot and root partitions after the
+  highest used LBA. It needs two free entries in the 16 the boot scan maps, so
+  a fuller table is refused rather than guessed at. The menu offers `1) Boot the installed Spiral OS` and
   `2) Previous bootloader`, which replays the saved MBR with the current
   partition table, so the system that was there keeps booting. The original
   table entry and its data are untouched (the install test checks both).
@@ -61,15 +61,17 @@ checksums, the kernel banner, `installed volume /dev/hda2` and
   menu, both segments and the saved MBR is read back from the disk and
   compared, so a short write of the only component that draws the menu fails
   the install instead of passing it.
-- Every dual-install refusal names its reason: a table with more used entries
-  than the scanner maps, an MBR with fewer than two free slots
-  (`install: hda uses a four-slot MBR and 1 slot(s) are free; dual boot needs
-  2`), or a disk too small for the layout. None of them writes anything, and
-  `install` adds a one-line reason to the errno it prints.
-- A dual install onto a table with more used entries than the scanner maps is
-  refused with a message and writes nothing; before, the planner believed the
-  table ended at the sixteenth entry and could overwrite partitions and
-  produce an invalid GPT.
+- Every dual-install refusal names its reason: a table with more than 14 used
+  entries (16 minus Spiral's two, so the result can still be mapped at boot
+  and its root found), a disk with no readable table, an MBR with fewer than
+  two free slots (`install: hda uses a four-slot MBR and 1 slot(s) are free;
+  dual boot needs 2`), or a disk too small for the layout. None of them writes
+  anything, and `install` adds a one-line reason to the errno it prints.
+- A dual install onto a table with more used entries than the planner can see
+  is refused with a message and writes nothing; before, the planner believed
+  the table ended at the sixteenth entry and could overwrite partitions and
+  produce an invalid GPT — and with 15 or 16 entries it could "succeed" and
+  then boot from the ramfs because its own root sat past the map.
 - Stage 2 checks the header's CRC-32, so a header corrupted on the disk is
   reported instead of used.
 - Stage 1 now reports to COM1 as well, and refuses to run if its patch field
@@ -92,8 +94,9 @@ checksums, the kernel banner, `installed volume /dev/hda2` and
 
 - The installed system boots through BIOS `int 13h`; UEFI machines still need
   the ISO's UEFI path, and `install` does not create an EFI system partition.
-- Dual boot appends partitions; it does not shrink an existing one, it
-  refuses a table with more than 16 used entries, and it offers one previous
-  bootloader entry rather than a full menu of foreign systems.
+- Dual boot appends partitions; it does not shrink an existing one, it needs
+  two free entries in the 16 the boot scan maps (so at most 14 used), and it
+  offers one previous bootloader entry rather than a full menu of foreign
+  systems.
 - The kernel image must fit in the 4 MiB boot partition, and stage 2 and stage
   3 are capped at 8 KiB each by the build.

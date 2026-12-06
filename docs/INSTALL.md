@@ -18,7 +18,7 @@ written until `yes` is present, so `install 0` only prints what it would erase.
 
 ```
 conch:/ install
-install: disks: 0 hda  64 MiB (ide)
+block: hda ide SPIRAL VIRTUAL DISK, 64 MiB (131072 sectors), 512-byte sectors
 usage: install N yes       - erase disk N and install a bootable system
        install N dual yes  - keep what is on disk N and add Spiral
 ```
@@ -42,8 +42,9 @@ root that takes the rest of the disk up to 256 MiB; what is left over stays
 unpartitioned. The dual-boot form keeps what is on the disk:
 
 * the existing partition entries are never moved or renumbered (the installer
-  maps up to 16 entries; a table with more is refused rather than guessed at,
-  because the end of the table decides where the new partitions go);
+  maps up to 16 entries, and dual boot must leave two of them free, because
+  the end of the table decides where the new partitions go and the boot scan
+  has to be able to map the result);
 * the original MBR is saved and replayed from the menu, so a disk that booted
   another system keeps booting it;
 * Spiral's two partitions are appended after the highest used LBA, aligned to
@@ -151,9 +152,11 @@ banner, `installed volume /dev/hda2` and `conch shell ready`.
   (currently about 4 MiB).
 * Only one disk is installed at a time, and only whole-disk or append-style
   dual boot is offered; there is no shrinking of existing partitions.
-* Dual boot needs two free slots in the disk's table: it refuses a GPT with
-  more than 16 used entries, and an MBR with fewer than two empty slots, in
-  both cases before writing anything.
+* Dual boot needs an existing table and two free slots in it: it refuses a
+  disk without a readable table, a GPT with more than 14 used entries (16
+  entries minus Spiral's two), and an MBR with fewer than two empty slots, in
+  every case before writing anything and with the reason and the alternative
+  printed.
 * The installed system boots through BIOS `int 13h`; UEFI machines need the
   ISO's UEFI path (`make iso`), not `install`.
 * `install` writes the live tree as it is; reboot first if the tree should
