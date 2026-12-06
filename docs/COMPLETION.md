@@ -304,7 +304,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
 | Release gated on passing tests | VERIFIED | `Release ISO` runs the suites before publishing. |
-| Current release | v1.1.2 | 1.1.2 is the last published ISO. `main` at `45c6692` passed every test step but did not publish a new release: the tag guard correctly refuses to republish 1.1.2. |
+| Current release | v1.1.3 | Bumped to 1.1.3 so `Release ISO` has a new tag to publish; the previous run at `45c6692` stopped at the tag guard because 1.1.2 was already released. 1.1.3 is published by pushing `v1.1.3` or by running the workflow with tag `v1.1.3`. |
 
 ## 15. Audits
 

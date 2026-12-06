@@ -10,7 +10,7 @@ sections behind the Sections window.
 ```
 +------------------------------------------------------------------+
 | [T] Terminal                                     _  []  x        |
-|  Spiral OS 1.1.2 desktop                                         |
+|  Spiral OS 1.1.3 desktop                                         |
 |  conch:/ _                                    +----------------+  |
 |                                               | Files          |  |
 |                                               | Up Home New    |  |
