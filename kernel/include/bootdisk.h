@@ -18,6 +18,13 @@
  *
  * Every field is little-endian and every offset below is mirrored by
  * `kernel/bootmenu.S` (H_* constants); change both together.
+ *
+ * Stage 2 reads flags to decide whether to offer the previous bootloader, and
+ * orig_mbr_lba to replay it; everything else it uses comes from `seg[]` and
+ * the two LBAs it is handed through low memory.  `boot_lba`, `stage2_lba`,
+ * `stage2_sectors`, `other_lba`, `seg[].bytes` and `title` are written by the
+ * installer and read by it (and by tools) when verifying an install, not by
+ * the loader: they describe the layout rather than drive it.
  */
 #ifndef SPIRAL_BOOTDISK_H
 #define SPIRAL_BOOTDISK_H
@@ -27,7 +34,6 @@
 #define SPIRAL_BOOT_MAGIC    "SPBOOT01"
 #define SPIRAL_BOOT_VERSION  2u
 
-#define SPIRAL_BOOT_HDR_SECTORS     1u
 #define SPIRAL_BOOT_STAGE2_SECTORS  16u    /* 8 KiB */
 #define SPIRAL_BOOT_SAVED_MBR_LBA   17u
 #define SPIRAL_BOOT_SHIM_LBA         32u

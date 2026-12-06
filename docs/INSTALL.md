@@ -49,8 +49,12 @@ unpartitioned. The dual-boot form keeps what is on the disk:
 * Spiral's two partitions are appended after the highest used LBA, aligned to
   2048 sectors.
 
-Nothing outside the two new partitions is written, apart from LBA 0 (the new
-stage 1) and the saved copy of the old MBR.
+In dual mode the data in the existing partitions is never written. What does
+change is the table itself (LBA 0 on an MBR disk, or the protective MBR plus
+the primary and backup GPT headers and entry arrays on a GPT disk), the saved
+copy of the old MBR, and the two new partitions. A four-slot MBR with three or
+four entries in use has no room for two more, so dual boot is refused with the
+free-slot count and nothing is written; `install N yes` remains.
 
 ## The boot menu
 
@@ -146,8 +150,10 @@ banner, `installed volume /dev/hda2` and `conch shell ready`.
 * The kernel must fit between the shim and the end of the boot partition
   (currently about 4 MiB).
 * Only one disk is installed at a time, and only whole-disk or append-style
-  dual boot is offered; there is no shrinking of existing partitions, and a
-  table with more than 16 used entries is refused.
+  dual boot is offered; there is no shrinking of existing partitions.
+* Dual boot needs two free slots in the disk's table: it refuses a GPT with
+  more than 16 used entries, and an MBR with fewer than two empty slots, in
+  both cases before writing anything.
 * The installed system boots through BIOS `int 13h`; UEFI machines need the
   ISO's UEFI path (`make iso`), not `install`.
 * `install` writes the live tree as it is; reboot first if the tree should

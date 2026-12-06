@@ -24,6 +24,7 @@ typedef struct {
     uint8_t  type;        /* MBR type byte, or 0xEE for a GPT protective entry */
     bool     bootable;
     bool     gpt;         /* entry came from the GPT */
+    uint8_t  slot;        /* its index in the on-disk table, 0-based */
     char     name[40];    /* GPT partition name, empty for MBR */
 } part_entry_t;
 

@@ -347,7 +347,15 @@ static int verify_boot(block_dev_t *dev, const install_plan_t *p,
 int installer_install(block_dev_t *dev, installer_mode_t mode, fs_node *src,
                       stream_t *out) {
     if (!dev || !src || !dev->read || !dev->write) return -EINVAL;
-    if (dev->sectors < 8192) return -ENOMEM;
+    if (dev->sectors < 8192) {
+        if (out)
+            stream_printf(out,
+                          "install: %s is %llu KiB and a bootable install needs "
+                          "at least 4 MiB; nothing was written.\n",
+                          dev->name,
+                          (unsigned long long)(dev->sectors / 2));
+        return -ENOSPC;
+    }
     /* The live store owns this disk; formatting it would corrupt the snapshot
      * the running system still writes to. */
     if (dev->used && store_device() >= 0 && dev->index == store_device())
@@ -403,6 +411,22 @@ int installer_install(block_dev_t *dev, installer_mode_t mode, fs_node *src,
         add[1].type = 0x83;
         strncpy(add[1].name, "SPIRAL", sizeof add[1].name - 1);
         rc = part_insert(dev, add, 2);
+        if (rc == -ENOSPC && !gpt) {
+            /* A four-slot MBR with three or four partitions in use has no
+             * room for two more; say so instead of only an errno. */
+            uint8_t mbr[BLOCK_SECTOR];
+            int free_slots = 0;
+            if (dev->read(dev, 0, 1, mbr))
+                for (int i = 0; i < 4; i++)
+                    if (!mbr[446 + i * 16 + 4]) free_slots++;
+            if (out)
+                stream_printf(out,
+                              "install: %s uses a four-slot MBR and %d slot(s) are "
+                              "free; dual boot needs 2. Nothing was written.\n"
+                              "install: 'install %d yes' uses the whole disk instead.\n",
+                              dev->name, free_slots, dev->index);
+            return rc;
+        }
         if (rc < 0) return rc;
         if (out)
             stream_printf(out,
@@ -483,8 +507,18 @@ bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors,
     if (!dev) return false;
     part_entry_t parts[PART_MAX];
     bool gpt = false;
-    int n = part_scan(dev, parts, PART_MAX, &gpt);
+    uint32_t used = 0;
+    int n = part_scan_full(dev, parts, PART_MAX, &gpt, &used);
     if (n <= 0) return false;
+    if (used > (uint32_t)PART_MAX) {
+        /* The root may well be in the part of the table this kernel cannot
+         * map, so say why the boot stays on the ramfs instead of leaving a
+         * generic 'no disk' message. */
+        kprintf("[warn] installed volume: %s has %u used table entries and this "
+                "kernel maps %d, so the root was not found\n",
+                dev->name, (unsigned)used, PART_MAX);
+        return false;
+    }
     for (int i = 0; i < n; i++) {
         spiralfs_t *fs = spiralfs_mount(dev, parts[i].start_lba, parts[i].sectors);
         if (!fs) continue;
@@ -494,7 +528,7 @@ bool installer_find_volume(block_dev_t *dev, uint64_t *lba, uint64_t *sectors,
         if (got > 0 && !memcmp(conf, INSTALL_HEADER, sizeof INSTALL_HEADER - 1)) {
             if (lba) *lba = parts[i].start_lba;
             if (sectors) *sectors = parts[i].sectors;
-            if (part_no) *part_no = i + 1;
+            if (part_no) *part_no = (int)parts[i].slot + 1;
             return true;
         }
     }
@@ -767,8 +801,14 @@ static bool install_case(installer_mode_t mode, bool seed_gpt, const char **why)
     /* The volume is findable the way the boot path finds it. */
     step = "installed-volume discovery";
     uint64_t found_lba = 0, found_len = 0;
-    if (!installer_find_volume(&dev, &found_lba, &found_len, NULL)) goto done;
+    int found_no = 0;
+    if (!installer_find_volume(&dev, &found_lba, &found_len, &found_no)) goto done;
     if (found_lba != root_lba || found_len != root_len) goto done;
+    step = "installed-volume partition number";
+    if (found_no != (mode == INSTALLER_DUAL ? 3 : 2)) {
+        kprintf("  install: root reported as hda%d\n", found_no);
+        goto done;
+    }
 
     step = "ok";
     ok = true;
@@ -890,6 +930,63 @@ done:
     return ok;
 }
 
+
+/* A four-slot MBR that already uses three: dual boot needs two free slots, so
+ * the installer must say why it stopped instead of returning a bare errno. */
+static bool mbr_slots_case(const char **why) {
+    const char *step = "allocate the RAM disk";
+    uint8_t *mem = kzalloc((size_t)INSTALL_TEST_SECTORS * BLOCK_SECTOR);
+    fs_node *src = NULL;
+    bool ok = false;
+    if (!mem) goto done;
+    block_dev_t dev;
+    memset(&dev, 0, sizeof dev);
+    dev.sector_size = BLOCK_SECTOR;
+    dev.sectors = INSTALL_TEST_SECTORS;
+    dev.index = -1;
+    dev.priv = mem;
+    dev.read = ram_read;
+    dev.write = ram_write;
+    dev.flush = ram_flush;
+    strncpy(dev.name, "ram0", sizeof dev.name - 1);
+
+    step = "seed a three-partition MBR";
+    uint8_t mbr[BLOCK_SECTOR];
+    memset(mbr, 0, sizeof mbr);
+    for (int i = 0; i < 3; i++) {
+        uint8_t *e = mbr + 446 + i * 16;
+        e[4] = 0x83;
+        put32(e + 8, INSTALL_FOREIGN_LBA + (uint32_t)i * 2048);
+        put32(e + 12, 2048);
+    }
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    if (!ram_write(&dev, 0, 1, mbr)) goto done;
+
+    step = "allocate a source tree";
+    src = fs_alloc_root();
+    if (!src) goto done;
+
+    step = "dual install is refused, not truncated";
+    int rc = installer_install(&dev, INSTALLER_DUAL, src, NULL);
+    if (rc != -ENOSPC) {
+        kprintf("  install: mbr slots: install returned %d\n", rc);
+        goto done;
+    }
+    step = "the MBR is unchanged";
+    uint8_t back[BLOCK_SECTOR];
+    if (!ram_read(&dev, 0, 1, back)) goto done;
+    if (memcmp(back, mbr, BLOCK_SECTOR)) goto done;
+
+    step = "ok";
+    ok = true;
+done:
+    *why = step;
+    if (src) fs_free_tree(src);
+    kfree(mem);
+    return ok;
+}
+
 bool installer_selftest(void) {
     const char *why = NULL;
     if (!install_case(INSTALLER_WHOLE, false, &why)) {
@@ -906,6 +1003,10 @@ bool installer_selftest(void) {
     }
     if (!table_limit_case(&why)) {
         kprintf("  install: table larger than PART_MAX: %s\n", why ? why : "?");
+        return false;
+    }
+    if (!mbr_slots_case(&why)) {
+        kprintf("  install: full MBR: %s\n", why ? why : "?");
         return false;
     }
     return true;

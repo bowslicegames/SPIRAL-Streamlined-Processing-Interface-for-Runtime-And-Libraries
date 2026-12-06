@@ -539,7 +539,15 @@ static int b_install(int argc, char **argv, stream_t *in, stream_t *out,
     int rc = installer_install((block_dev_t *)bd,
                                dual ? INSTALLER_DUAL : INSTALLER_WHOLE,
                                fs_root(), out);
-    if (rc < 0) { stream_printf(err, "install: failed (%d)\n", rc); return 1; }
+    if (rc < 0) {
+        const char *why = rc == -ENOSPC ? "no room for this layout"
+                        : rc == -EIO    ? "a disk read or write failed"
+                        : rc == -EINVAL ? "the disk's table was not understood"
+                        : rc == -ENOMEM ? "out of memory"
+                        : "see the message above";
+        stream_printf(err, "install: failed (%d): %s\n", rc, why);
+        return 1;
+    }
     stream_printf(out, "install: done\n");
     return 0;
 }

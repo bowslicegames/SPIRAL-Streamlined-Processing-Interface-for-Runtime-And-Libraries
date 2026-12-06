@@ -252,6 +252,7 @@ static int gpt_parse(block_dev_t *dev, uint64_t header_lba, part_entry_t *out,
         out[n].type = gpt_type_to_mbr(e);
         out[n].bootable = false;
         out[n].gpt = true;
+        out[n].slot = (uint8_t)i;
         gpt_name_unpack(e + 56, out[n].name, sizeof out[n].name);
         n++;
     }
@@ -290,6 +291,7 @@ static int mbr_parse(const uint8_t *mbr, uint64_t total, part_entry_t *out, int 
         out[n].type = type;
         out[n].bootable = (e[0] & 0x80) != 0;
         out[n].gpt = false;
+        out[n].slot = (uint8_t)i;
         out[n].name[0] = 0;
         n++;
     }

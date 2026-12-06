@@ -31,7 +31,12 @@ bool installer_selftest(void);
 bool        installer_boot_volume(block_dev_t *dev);
 bool        installer_sync_volume(bool force);
 bool        installer_volume_ready(void);
+int         installer_volume_device(void);   /* block index, or -1 */
+uint64_t    installer_volume_bytes(void);    /* size of the root partition */
 void        installer_volume_tick(void);
+/* Drop the installed volume.  Installing rewrites the table under it, so the
+ * old mount must not be written through afterwards. */
+void        installer_volume_close(void);
 const char *installer_volume_path(void);
 
 /* Locate the installed root without mounting it as the live root. */

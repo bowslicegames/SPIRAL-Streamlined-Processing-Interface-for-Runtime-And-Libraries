@@ -29,8 +29,10 @@ A bootable installer, with a dual-boot option.
   store stands down and `subsys.c` mounts the installed root read-write, so
   `sync`, `app install` and the desktop autosave persist to the disk the
   machine booted from. `mount`, `df` and `store` name that partition by its
-  real index (`/dev/hda2` whole-disk, `/dev/hda3` dual), and installing over
-  the running disk detaches the volume the way it detaches the store. `install N ...` detaches the live store before writing,
+  entry in the table (`/dev/hda2` whole-disk, `/dev/hda3` dual), and installing
+  over the running disk detaches the volume the way it detaches the store. If
+  the table later grows past what the kernel maps, the boot says so instead of
+  running from the ramfs without a reason. `install N ...` detaches the live store before writing,
   so installing to the boot disk is no longer refused.
 - **`spiral-vm --boot-disk FILE`.** The first-party VMM can now start in real
   mode at 0000:7C00 and answer `int 10h/13h/15h/16h/1Ah`, so the boot chain is
@@ -59,6 +61,11 @@ checksums, the kernel banner, `installed volume /dev/hda2` and
   menu, both segments and the saved MBR is read back from the disk and
   compared, so a short write of the only component that draws the menu fails
   the install instead of passing it.
+- Every dual-install refusal names its reason: a table with more used entries
+  than the scanner maps, an MBR with fewer than two free slots
+  (`install: hda uses a four-slot MBR and 1 slot(s) are free; dual boot needs
+  2`), or a disk too small for the layout. None of them writes anything, and
+  `install` adds a one-line reason to the errno it prints.
 - A dual install onto a table with more used entries than the scanner maps is
   refused with a message and writes nothing; before, the planner believed the
   table ended at the sixteenth entry and could overwrite partitions and
