@@ -35,6 +35,10 @@ typedef struct {
 bool     store_init(void);
 bool     store_sync(bool force);
 void     store_tick(void);
+/* Stop using the disk without touching it.  The installer calls this when the
+ * user installs to the disk the live system booted from: the tree is already
+ * in memory, and a background sync must not race the new partition table. */
+void     store_detach(void);
 const store_info_t *store_info(void);
 
 /* Block device backing the live store, or -1 when it is not mounted. */

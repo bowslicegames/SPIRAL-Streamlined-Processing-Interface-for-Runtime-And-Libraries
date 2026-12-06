@@ -5,7 +5,7 @@
 small, documented, and enforced.
 
 ```
-conch 1.1.3 - type help for builtins, compat for the compatibility matrix
+conch 1.1.4 - type help for builtins, compat for the compatibility matrix
 
 conch:/
 ```
@@ -125,6 +125,7 @@ conch:/ ls /bin/hel*
 | `ping` | `ping HOST [COUNT]` — resolves a name or takes a literal address |
 | `http` | `http get URL` or `http serve [PORT]` (serves `/home/user/www`) |
 | `netstat` | adapter state, traffic counters, firewall and open sockets |
+| `install` | `N yes` installs a bootable system on disk N; `N dual yes` keeps the disk and adds Spiral beside it ([INSTALL.md](INSTALL.md)) |
 | `sync` | commit the ramfs to the ATA snapshot store now |
 | `store` | disk, capacity, snapshot generation, records and auto-save state |
 | `baseline` | measured hardware baseline targets and limits for this machine |

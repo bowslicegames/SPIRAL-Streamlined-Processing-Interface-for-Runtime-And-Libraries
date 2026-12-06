@@ -28,6 +28,25 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 ## Recorded evidence
 
+* `2026-12-06`, this tree: the installer is bootable. `make test` prints
+  `SELFTEST: PASS 97/97` (the installer check now covers whole-disk, dual-MBR
+  and dual-GPT images). `make test-install` prints
+  `INSTALL: PASS (whole disk and dual boot install, boot and chainload)`:
+  a blank 64 MiB disk installed with `install 0 yes` boots by itself and
+  reaches `conch shell ready`; a 64 MiB disk carrying a fake previous
+  bootloader and one partition, installed with `install 0 dual yes`, keeps that
+  entry and its data, boots Spiral with no key and prints
+  `PREVIOUS-BOOTLOADER` when `2` is typed at the menu. The same images were
+  booted under QEMU 8.2 with SeaBIOS (`-drive if=ide`, 512 MiB): the serial log
+  shows `Spiral boot menu`, `boot: segment loaded` twice,
+  `boot: entering the kernel`, `installed volume /dev/hda1: root filesystem
+  loaded from the disk` and `conch shell ready`, and 511 MiB is reported as
+  the machine size. Both disk boots were also run with `spiral-vm
+  --boot-disk`, which starts in real mode and emulates the BIOS interrupts the
+  chain uses. Not verified: physical hardware, USB media, and the ISO's GRUB
+  paths (no QEMU/xorriso/GRUB in this environment at the time of writing; a
+  first-party ISO boot is not claimed).
+
 * `2026-12-05`, this tree: `make test` printed `SELFTEST: PASS 97/97`
   (single CPU; the AP work check only runs when a second CPU exists).
   `make test-smp` printed `smp: 4 of 4 CPUs online, APIC id 0, IPI f0`,
@@ -163,7 +182,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Crash recovery / journalling | TESTED | `spiralfs_selftest`: committed journal replay and torn transaction dropped. |
 | Large files / long names / indexing | IN PROGRESS | Name lengths are bounded; no directory index. |
 | Writable native filesystem on a partition | TESTED | `spiralfs` journals and replays; the installer writes it to a partition and verifies a clean remount. The live root/`/home` still use disk snapshots. |
-| Installer | IN PROGRESS | `installer_selftest` writes a GPT, formats spiralfs, imports a tree and re-mounts to verify every checked file (also on a fresh disk-attached boot); `install N yes` calls the same path and its live-store refusal was exercised. It is a data/system volume installer: no bootloader is written and the image still boots from itself. The live store refuses a partitioned disk, so its raw snapshots cannot overwrite the table. |
+| Installer | TESTED | `install N yes` writes the partitions, a spiralfs root and the whole boot chain (stage 1 MBR, stage-2 menu, stage-3 shim, kernel), then reads the header and both segment descriptors back and reports `install: bootable`; `install N dual yes` keeps every existing partition entry and the disk's MBR and appends Spiral's two partitions. `installer_selftest` covers whole-disk, dual-MBR and dual-GPT on RAM disks, and `make test-install` installs on a blank disk, boots it (menu, both segment checksums, `installed volume /dev/hda1`, `conch shell ready`), then installs beside a fake previous bootloader and checks that entry 1 boots Spiral while entry 2 runs the old MBR and not Spiral. The same image also booted under QEMU/SeaBIOS. Live store detaches before an install to the boot disk. Limits: BIOS `int 13h` only, no shrinking of existing partitions, one previous-bootloader entry. |
 
 ## 6. USB and peripherals
 
@@ -299,12 +318,12 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 | Requirement | Status | Evidence / gap |
 |---|---|---|
-| README / build / install / compatibility docs | TESTED | Keep in sync with this file; `install` writes GPT/spiralfs but no bootloader yet. |
+| README / build / install / compatibility docs | TESTED | Keep in sync with this file; the installer, its two layouts, the boot chain and the test procedure are documented in [INSTALL.md](INSTALL.md). |
 | Architecture / syscall / driver / browser docs | TESTED | `docs/ARCHITECTURE.md` and per-subsystem pages. |
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
 | Release gated on passing tests | VERIFIED | `Release ISO` runs the suites before publishing. |
-| Current release | v1.1.3 | Bumped to 1.1.3 so `Release ISO` has a new tag to publish; the previous run at `45c6692` stopped at the tag guard because 1.1.2 was already released. 1.1.3 is published by pushing `v1.1.3` or by running the workflow with tag `v1.1.3`. |
+| Current release | v1.1.4 | The bootable installer and dual boot are 1.1.4; [RELEASE-1.1.4.md](RELEASE-1.1.4.md) records what changed. 1.1.3 (networking policy, AP work queue, the first installer) is published. |
 
 ## 15. Audits
 

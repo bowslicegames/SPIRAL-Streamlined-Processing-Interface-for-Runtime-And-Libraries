@@ -27,6 +27,7 @@
 #include "proc.h"
 #include "compat.h"
 #include "store.h"
+#include "installer.h"
 #include "block.h"
 #include "apps.h"
 #include "ata.h"
@@ -3231,6 +3232,7 @@ void desktop_tick(void) {
     }
     net_poll();
     store_tick();
+    installer_volume_tick();
     desktop_present();
 }
 

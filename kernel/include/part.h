@@ -38,6 +38,11 @@ int  part_write(block_dev_t *dev, const part_entry_t *parts, int n);
 /* Create a table with one Linux partition covering the rest of the disk. */
 int  part_format_single(block_dev_t *dev, const char *name);
 
+/* Add partitions to an existing table without touching the entries that are
+ * already there: the installer's dual-boot path.  Every new entry must sit in
+ * free space; a full table returns -ENOSPC. */
+int  part_insert(block_dev_t *dev, const part_entry_t *add, int n);
+
 /* ------------------------------------------------------------ spiralfs */
 /* A small journalled filesystem: 4 KiB blocks, inodes, directories, extents
  * and a redo journal.  A mount replays a committed journal after a crash and
@@ -51,6 +56,9 @@ spiralfs_t *spiralfs_mount(block_dev_t *dev, uint64_t start_lba, uint64_t sector
 void spiralfs_unmount(spiralfs_t *fs);
 int  spiralfs_import_tree(spiralfs_t *fs, fs_node *root);   /* installer copy */
 int  spiralfs_export_tree(spiralfs_t *fs, fs_node *root);
+/* Import the tree and remove volume entries the tree no longer has: the
+ * installed system's write-back path. */
+int  spiralfs_sync_tree(spiralfs_t *fs, fs_node *root);
 int  spiralfs_statfs(spiralfs_t *fs, uint64_t *blocks, uint64_t *free_blocks,
                      uint64_t *files, uint64_t *journal_replays);
 

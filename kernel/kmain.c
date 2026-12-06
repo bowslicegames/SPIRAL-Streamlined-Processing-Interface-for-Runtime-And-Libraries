@@ -8,6 +8,7 @@
 #include "subsys.h"
 #include "desktop.h"
 #include "store.h"
+#include "installer.h"
 #include "apps.h"
 #include "block.h"
 #include "net.h"
@@ -100,6 +101,10 @@ void kmain(uint32_t magic, uint32_t mbi) {
     kprintf("\033[32m[ ok ]\033[0m initrd %lu bytes -> ramfs, %d files\n",
             (unsigned long)subsys_initrd_bytes(), subsys_initrd_files());
 
+    if (!store_ready() && installer_volume_ready()) {
+        kprintf("\033[32m[ ok ]\033[0m installed volume /dev/%s: root filesystem loaded from the disk\n",
+                installer_volume_path());
+    }
     if (store_ready()) {
         const store_info_t *s = store_info();
         const block_dev_t *bd = block_primary();
@@ -108,7 +113,7 @@ void kmain(uint32_t magic, uint32_t mbi) {
                 bd ? bd->driver : "none",
                 (unsigned long)(bd ? bd->sectors / 2048 : 0),
                 (unsigned long)s->generation, (unsigned long)s->records);
-    } else {
+    } else if (!installer_volume_ready()) {
         {
             const store_info_t *si = store_info();
             kprintf("\033[1;33m[ .. ]\033[0m no disk: %s, ramfs only, /home is volatile\n",

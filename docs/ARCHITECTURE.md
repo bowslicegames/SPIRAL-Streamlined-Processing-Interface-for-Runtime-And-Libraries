@@ -259,14 +259,23 @@ sandbox for this persona.
   dispatch applies. `app import` applies the same path to files in
   `/home/user/import`. The registry holds 32 packages; there is no dependency
   or signature model.
-* **Installer.** `installer.c` implements `install N yes`: it writes a
-  one-entry GPT (`part_format_single`), formats the partition as spiralfs,
-  imports the live VFS tree, writes `/etc/install.conf`, unmounts, mounts
-  again and verifies the marker and file count. `installer_selftest` runs the
-  same path on an 8 MiB block device backed by memory. It does not write a
-  bootloader, so the installed disk is a data/system volume, not a boot disk.
-  `store_init` refuses a disk that carries an MBR/GPT, so the live store's raw
-  snapshot sectors can never overwrite an installed table.
+* **Installer.** `installer.c` implements `install N yes` and
+  `install N dual yes`. Both write the partitions (GPT for a whole disk, two
+  appended MBR entries for dual boot), a spiralfs root, `/etc/install.conf`,
+  and a complete boot chain in a raw boot partition: `bootmbr.S` (446 bytes,
+  reads the header and loads stage 2), `bootmenu.S` (menu, unreal-mode chunked
+  loader with per-segment checksums, and the chainload path that replays the
+  saved MBR with the current table), `bootshim.S` (page tables, PAE, long
+  mode) and the kernel image read from the running kernel's own memory, so the
+  build cannot depend on its own output. The layout contract is
+  `kernel/include/bootdisk.h`. The installer verifies the header, both segment
+  descriptors and a clean spiralfs mount before it reports `install: bootable`,
+  and `installer_selftest` runs whole-disk, dual-MBR and dual-GPT paths on RAM
+  disks. `subsys.c` mounts the installed volume at boot when the live store
+  cannot own a partitioned disk, and `install N ...` detaches the live store
+  first (`store_detach`) so installing to the boot disk is not a dead end.
+  `store_init` still refuses a disk that carries an MBR/GPT, so the live
+  store's raw snapshot sectors can never overwrite an installed table.
 
 ## 8. Shell (`kernel/shell.c`)
 

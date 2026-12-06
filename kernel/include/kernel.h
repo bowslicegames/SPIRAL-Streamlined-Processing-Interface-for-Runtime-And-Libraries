@@ -12,7 +12,7 @@ typedef long off_t;
 
 #define SPIRAL_NAME    "Spiral OS"
 #define SPIRAL_SYSNAME "Spiral"
-#define SPIRAL_VERSION "1.1.3"
+#define SPIRAL_VERSION "1.1.4"
 #define SPIRAL_ARCH    "x86_64"
 
 #define PAGE_SIZE 4096ULL
@@ -28,6 +28,7 @@ typedef long off_t;
 #define ENOENT    2
 #define EINVAL   22
 #define ENOMEM   12
+#define ENOSPC   28
 #define EBUSY    16
 #define EFAULT   14
 #define EBADF     9

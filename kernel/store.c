@@ -375,6 +375,7 @@ int store_device(void) {
     return st.ready ? store_dev : -1;
 }
 
+
 const store_info_t *store_info(void) { return &st; }
 
 uint64_t store_free_bytes(void) {
@@ -385,6 +386,13 @@ uint64_t store_free_bytes(void) {
 static void set_error(const char *msg) {
     strncpy(st.last_error, msg, sizeof st.last_error - 1);
     st.last_error[sizeof st.last_error - 1] = 0;
+}
+
+void store_detach(void) {
+    if (!st.ready) return;
+    st.ready = false;
+    store_dev = -1;
+    set_error("detached for installation");
 }
 
 static bool boot_restore_attempted;

@@ -75,9 +75,11 @@ workflow copies it to `spiral-os-<version>.iso` and boot-tests both paths from
 CD-ROM. The
 measured hardware baseline and the Windows comparison are in
 [docs/BASELINE.md](docs/BASELINE.md); the 32-section roadmap is in
-[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). The live image carries a disk
-installer (`install N yes`: GPT, spiralfs, tree copy), but it does not install
-a bootloader yet.
+[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). The live image carries a bootable
+installer: `install 0 yes` writes GPT, spiralfs, the tree copy *and* the whole
+boot chain (stage 1, menu, shim, kernel) and verifies it, while
+`install 0 dual yes` keeps the existing partitions and MBR and adds a second
+menu entry for the previous bootloader. See [docs/INSTALL.md](docs/INSTALL.md).
 
 ## What actually runs
 

@@ -1173,6 +1173,46 @@ int spiralfs_export_tree(spiralfs_t *fs, fs_node *root) {
     return export_walk(fs, "/", root, 0);
 }
 
+/* Remove volume entries that the live tree no longer has, then import what is
+ * left.  An installed system writes back through this: the tree in memory is
+ * authoritative, so a file deleted there must not reappear after a reboot. */
+static int prune_walk(spiralfs_t *fs, const char *path, fs_node *dir, int depth) {
+    if (depth > 16) return -EINVAL;
+    spiralfs_dirent_t entries[32];
+    int n = spiralfs_list(fs, path, entries, (int)ARRAY_LEN(entries));
+    if (n < 0) return n;
+    for (int i = 0; i < n; i++) {
+        char child_path[256];
+        int plen = ksnprintf(child_path, sizeof child_path, "%s/%s", path, entries[i].name);
+        if (plen < 0 || (size_t)plen >= sizeof child_path) return -ENAMETOOLONG;
+        fs_node *child = fs_child(dir, entries[i].name);
+        if (!child) {
+            int rc = spiralfs_unlink(fs, child_path);
+            if (rc < 0 && rc != -ENOENT) return rc;
+            continue;
+        }
+        bool volume_dir = entries[i].type == SF_DIR;
+        bool tree_dir = child->type == FS_DIR;
+        if (volume_dir != tree_dir) {
+            int rc = spiralfs_unlink(fs, child_path);
+            if (rc < 0) return rc;      /* a non-empty directory cannot change type */
+            continue;
+        }
+        if (volume_dir) {
+            int rc = prune_walk(fs, child_path, child, depth + 1);
+            if (rc < 0) return rc;
+        }
+    }
+    return 0;
+}
+
+int spiralfs_sync_tree(spiralfs_t *fs, fs_node *root) {
+    if (!fs || !root) return -EINVAL;
+    int rc = prune_walk(fs, "/", root, 0);
+    if (rc < 0) return rc;
+    return import_walk(fs, root, "", 0);
+}
+
 /* ------------------------------------------------------------------ tests */
 
 #ifdef SPIRAL_SELFTEST

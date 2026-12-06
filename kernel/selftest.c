@@ -435,8 +435,8 @@ int selftest_run(bool verbose) {
     if (smp_cpu_count() > 1)
         check(smp_work_selftest(), "SMP: work on application processors",
               "eight queued jobs complete on the APs");
-    check(installer_selftest(), "installer: GPT, spiralfs and tree copy",
-          "partition table, filesystem and imported files verified on a RAM disk");
+    check(installer_selftest(), "installer: bootable and dual-boot disks",
+          "boot chain checksums, preserved partitions and root volume on RAM disks");
     check(fw_selftest(), "firewall: rules and packet drops",
           "first match, prefixes, defaults, a real loopback drop");
     check(net6_tcp_selftest(), "TCP over IPv6",

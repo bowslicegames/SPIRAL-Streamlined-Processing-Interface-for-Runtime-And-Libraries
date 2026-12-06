@@ -32,6 +32,10 @@ SECTIONS
     .rodata : ALIGN(4096) {
         _kernel_rodata_start = .;
         *(.rodata .rodata.*)
+        /* The installed-disk boot chain is embedded read-only data.  Without
+         * an explicit placement the linker makes them orphans and drops them
+         * into .bss, where the boot zeroing erases them. */
+        *(.bootmbr .bootmenu .bootshim)
         . = ALIGN(4096);
         _kernel_rodata_end = .;
     } :rodata
@@ -40,6 +44,10 @@ SECTIONS
         _kernel_data_start = .;
         *(.data .data.*)
     } :data
+
+    /* The file image ends at the last byte with contents, not at the end of
+     * .bss.  The installer writes this range to an installed disk. */
+    _kernel_file_end = .;
 
     .bss : ALIGN(4096) {
         __bss_start = .;

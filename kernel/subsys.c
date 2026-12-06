@@ -31,6 +31,7 @@
 #include "fwcfg.h"
 #include "desktop.h"
 #include "store.h"
+#include "installer.h"
 #include "apps.h"
 #include "net.h"
 
@@ -88,6 +89,10 @@ static void seed_home(void) {
  * reloads the newest saved snapshot over the live tree. */
 static bool start_storage(void) {
     store_init();
+    /* A partitioned disk is an installed system, not a snapshot store: run
+     * from its spiralfs root and write back there. */
+    if (!store_ready())
+        installer_boot_volume((block_dev_t *)block_primary());
     apps_init();
     seed_home();
 #ifdef SPIRAL_FWCFG

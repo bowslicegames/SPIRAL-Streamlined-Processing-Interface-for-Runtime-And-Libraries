@@ -62,7 +62,9 @@ K64BIN   := $(BUILD)/kernel64.bin
 K64OBJ   := $(BUILD)/kernel64_blob.o
 IMAGE    := $(BUILD)/spiral.elf
 
-OBJS64  := $(BUILD)/boot64.o $(BUILD)/isr.o $(KOBJS) $(INITROBJ)
+# Recursive, not immediate: the boot-chain blob names are defined below.
+OBJS64  = $(BUILD)/boot64.o $(BUILD)/isr.o $(KOBJS) $(INITROBJ) \
+          $(BOOTMBR_OBJ) $(BOOTMENU_OBJ) $(BOOTSHIM_OBJ)
 
 STATIC_SRC := $(sort $(shell find initrd -type f))
 STATIC_DST := $(patsubst initrd/%,$(ROOT)/%,$(STATIC_SRC))
@@ -72,7 +74,7 @@ USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bi
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 
-.PHONY: all vmm run run-disk disk gui gui-disk test test-nic test-wifi test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
+.PHONY: all boot vmm run run-disk disk gui gui-disk test test-nic test-wifi test-install test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
 
 all: $(IMAGE)
 
@@ -167,6 +169,65 @@ $(ROOT)/%: initrd/% | $(BUILD)
 	@mkdir -p $(dir $@)
 	cp $< $@
 
+# --- installed-disk boot chain ----------------------------------------------
+#
+# The live ISO boots through GRUB.  An installed disk cannot, so the installer
+# writes these three images into a raw boot partition: a 16-bit MBR that loads
+# the menu, the menu itself, and a 32-bit shim that enters long mode at the
+# kernel's link address (16 MiB).  They are linked separately and embedded in
+# the kernel as binary blobs, which the installer copies to the disk.
+
+BOOTMBR_OBJ  := $(BUILD)/bootmbr_blob.o
+BOOTMENU_OBJ := $(BUILD)/bootmenu_blob.o
+BOOTSHIM_OBJ := $(BUILD)/bootshim_blob.o
+BOOTMBR_BIN  := $(BUILD)/bootmbr.bin
+BOOTMENU_BIN := $(BUILD)/bootmenu.bin
+BOOTSHIM_BIN := $(BUILD)/bootshim.bin
+
+boot: $(BOOTMBR_BIN) $(BOOTMENU_BIN) $(BOOTSHIM_BIN)
+
+$(BUILD)/bootmbr.elf: kernel/bootmbr.S | $(BUILD)
+	$(CC) -m32 -c $< -o $(BUILD)/bootmbr.o
+	$(LD) -m elf_i386 -nostdlib -Ttext 0x7c00 -e _mbr_start -o $@ $(BUILD)/bootmbr.o
+
+$(BOOTMBR_BIN): $(BUILD)/bootmbr.elf
+	$(OBJCOPY) -O binary $< $@
+	@n=$$(stat -c%s $@); if [ $$n -gt 446 ]; then \
+		echo "bootmbr.bin is $$n bytes; the partition table starts at 446" >&2; exit 1; fi
+
+$(BUILD)/bootmenu.elf: kernel/bootmenu.S | $(BUILD)
+	$(CC) -m32 -c $< -o $(BUILD)/bootmenu.o
+	$(LD) -m elf_i386 -nostdlib -Ttext 0x8000 -e _menu_start -o $@ $(BUILD)/bootmenu.o
+
+$(BOOTMENU_BIN): $(BUILD)/bootmenu.elf
+	$(OBJCOPY) -O binary $< $@
+	@n=$$(stat -c%s $@); if [ $$n -gt 8192 ]; then \
+		echo "bootmenu.bin is $$n bytes; the boot partition reserves 8 KiB" >&2; exit 1; fi
+
+$(BUILD)/bootshim.elf: kernel/bootshim.S | $(BUILD)
+	$(CC) -m32 -c $< -o $(BUILD)/bootshim.o
+	$(LD) -m elf_i386 -nostdlib -Ttext 0x100000 -e _shim_start -o $@ $(BUILD)/bootshim.o
+
+$(BOOTSHIM_BIN): $(BUILD)/bootshim.elf
+	$(OBJCOPY) -O binary $< $@
+	@n=$$(stat -c%s $@); if [ $$n -gt 8192 ]; then \
+		echo "bootshim.bin is $$n bytes; the boot partition reserves 8 KiB" >&2; exit 1; fi
+
+$(BOOTMBR_OBJ): $(BOOTMBR_BIN)
+	cd $(BUILD) && $(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 \
+		--rename-section .data=.bootmbr,alloc,load,readonly,data,contents \
+		bootmbr.bin bootmbr_blob.o
+
+$(BOOTMENU_OBJ): $(BOOTMENU_BIN)
+	cd $(BUILD) && $(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 \
+		--rename-section .data=.bootmenu,alloc,load,readonly,data,contents \
+		bootmenu.bin bootmenu_blob.o
+
+$(BOOTSHIM_OBJ): $(BOOTSHIM_BIN)
+	cd $(BUILD) && $(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 \
+		--rename-section .data=.bootshim,alloc,load,readonly,data,contents \
+		bootshim.bin bootshim_blob.o
+
 # --- initrd and kernel ------------------------------------------------------
 
 $(INITRD): $(STATIC_DST) $(USER_BINS) tools/mkinitrd.py | $(BUILD)
@@ -260,6 +321,9 @@ test-nic:
 
 test-wifi:
 	scripts/wifi-test.sh
+
+test-install: $(IMAGE)
+	scripts/install-test.sh
 
 test-storage: $(IMAGE)
 	scripts/storage-test.sh

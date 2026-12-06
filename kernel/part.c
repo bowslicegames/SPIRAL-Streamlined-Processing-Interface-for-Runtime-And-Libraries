@@ -456,6 +456,127 @@ int part_format_single(block_dev_t *dev, const char *name) {
     return part_write(dev, padded, 5);
 }
 
+/* Append entries to a valid table.  The entries that are already there are
+ * copied through untouched: their GUIDs, names, attributes and boot flags are
+ * what another operating system's boot manager may refer to. */
+int part_insert(block_dev_t *dev, const part_entry_t *add, int n) {
+    if (!dev || !dev->write || !add || n <= 0) return -EINVAL;
+
+    part_entry_t existing[PART_MAX];
+    bool gpt = false;
+    int have = part_scan(dev, existing, PART_MAX, &gpt);
+    if (have < 0) return have;
+
+    for (int i = 0; i < n; i++) {
+        if (add[i].start_lba == 0 || add[i].sectors == 0) return -EINVAL;
+        uint64_t a0 = add[i].start_lba, a1 = a0 + add[i].sectors;
+        if (a1 > dev->sectors) return -EINVAL;
+        for (int j = 0; j < have; j++) {
+            uint64_t b0 = existing[j].start_lba, b1 = b0 + existing[j].sectors;
+            if (a0 < b1 && b0 < a1) return -EINVAL;
+        }
+        for (int j = i + 1; j < n; j++) {
+            uint64_t b0 = add[j].start_lba, b1 = b0 + add[j].sectors;
+            if (a0 < b1 && b0 < a1) return -EINVAL;
+        }
+    }
+
+    if (gpt) {
+        uint8_t header[SECTOR];
+        if (!sector_read(dev, 1, header)) return -EIO;
+        gpt_header_t h;
+        if (!gpt_header_unpack(header, &h)) return -EINVAL;
+        if (h.entry_size < GPT_ENTRY_SIZE) return -EINVAL;
+        uint64_t entry_bytes = (uint64_t)h.entry_count * h.entry_size;
+        uint32_t entry_sectors = (uint32_t)((entry_bytes + SECTOR - 1) / SECTOR);
+        if (entry_sectors == 0 || entry_sectors > GPT_ARRAY_SECTORS * 4u) return -EINVAL;
+        uint8_t *array = kzalloc((size_t)entry_sectors * SECTOR);
+        if (!array) return -ENOMEM;
+        for (uint32_t i = 0; i < entry_sectors; i++)
+            if (!sector_read(dev, h.entries_lba + i, array + (size_t)i * SECTOR)) {
+                kfree(array);
+                return -EIO;
+            }
+
+        int added = 0;
+        for (uint32_t i = 0; i < h.entry_count && added < n; i++) {
+            uint8_t *e = array + (size_t)i * h.entry_size;
+            if (!all_zero(e, 16)) continue;                 /* used slot */
+            const part_entry_t *a = &add[added];
+            uint64_t last = a->start_lba + a->sectors - 1;
+            if (a->start_lba < h.first_usable || last > h.last_usable) {
+                kfree(array);
+                return -EINVAL;
+            }
+            memcpy(e, mbr_type_to_gpt(a->type), 16);
+            uint64_t u = a->start_lba * 6364136223846793005ull + (uint64_t)i + 1;
+            for (int k = 0; k < 16; k++) e[16 + k] = (uint8_t)(u >> ((k % 8) * 8));
+            wr64(e + 32, a->start_lba);
+            wr64(e + 40, last);
+            wr64(e + 48, 0);
+            gpt_name_pack(e + 56, a->name);
+            added++;
+        }
+        if (added < n) {
+            kfree(array);
+            return -ENOSPC;
+        }
+
+        uint32_t crc = part_crc32(array, (size_t)entry_sectors * SECTOR);
+        uint8_t disk_guid[16];
+        memcpy(disk_guid, header + 56, 16);
+        uint8_t backup[SECTOR];
+        bool have_backup = sector_read(dev, h.backup_lba, backup) &&
+                           !memcmp(backup, GPT_SIGNATURE, 8);
+        int rc = 0;
+        gpt_header_pack(header, h.current_lba, h.backup_lba, h.first_usable,
+                        h.last_usable, h.entries_lba, crc, disk_guid);
+        if (!sector_write(dev, h.current_lba, header)) rc = -EIO;
+        for (uint32_t i = 0; !rc && i < entry_sectors; i++)
+            if (!sector_write(dev, h.entries_lba + i, array + (size_t)i * SECTOR))
+                rc = -EIO;
+        if (!rc && have_backup) {
+            gpt_header_t b;
+            if (gpt_header_unpack(backup, &b)) {
+                gpt_header_pack(backup, b.current_lba, b.backup_lba, b.first_usable,
+                                b.last_usable, b.entries_lba, crc, disk_guid);
+                if (!sector_write(dev, h.backup_lba, backup)) rc = -EIO;
+                for (uint32_t i = 0; !rc && i < entry_sectors; i++)
+                    if (!sector_write(dev, b.entries_lba + i, array + (size_t)i * SECTOR))
+                        rc = -EIO;
+            }
+        }
+        kfree(array);
+        if (!rc && dev->flush) dev->flush(dev);
+        return rc;
+    }
+
+    /* MBR: four slots, and the boot code stays exactly as it was. */
+    uint8_t mbr[SECTOR];
+    if (!sector_read(dev, 0, mbr)) return -EIO;
+    int slots[4], free_slots = 0;
+    for (int i = 0; i < 4; i++)
+        if (mbr[MBR_PART_OFF + i * MBR_PART_SIZE + 4] == MBR_TYPE_EMPTY)
+            slots[free_slots++] = i;
+    if (free_slots < n) return -ENOSPC;
+    for (int i = 0; i < n; i++) {
+        if (add[i].start_lba > 0xFFFFFFFFull || add[i].sectors > 0xFFFFFFFFull)
+            return -EINVAL;
+        uint8_t *e = mbr + MBR_PART_OFF + slots[i] * MBR_PART_SIZE;
+        e[0] = add[i].bootable ? 0x80 : 0x00;
+        e[1] = e[2] = e[3] = 0xFF;
+        e[4] = add[i].type ? add[i].type : MBR_TYPE_LINUX;
+        e[5] = e[6] = e[7] = 0xFF;
+        wr32(e + 8, (uint32_t)add[i].start_lba);
+        wr32(e + 12, (uint32_t)add[i].sectors);
+    }
+    mbr[MBR_SIG_OFF] = 0x55;
+    mbr[MBR_SIG_OFF + 1] = 0xAA;
+    if (!sector_write(dev, 0, mbr)) return -EIO;
+    if (dev->flush) dev->flush(dev);
+    return 0;
+}
+
 /* ---------------------------------------------------------------- tests */
 
 #ifdef SPIRAL_SELFTEST

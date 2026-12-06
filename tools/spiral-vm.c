@@ -242,6 +242,12 @@ static int disk_fd = -1;
 static uint64_t disk_sectors;
 static char disk_path[4096];
 
+/* --boot-disk: start from the disk's MBR in 16-bit real mode instead of
+ * loading a Multiboot image.  The boot chain is then exercised exactly as
+ * firmware would: BIOS interrupts, A20, protected-mode entry and the jump
+ * into the kernel. */
+static bool boot_from_disk;
+
 /* ------------------------------------------------------------- small utils */
 
 static void die(const char *fmt, ...) {
@@ -271,8 +277,10 @@ static inline void cpu_relax(void) { __asm__ volatile("pause" ::: "memory"); }
 static void usage(FILE *out) {
     fprintf(out,
         "usage: spiral-vm [options] -kernel <multiboot.elf>\n"
+        "       spiral-vm --boot-disk FILE [options]\n"
         "\n"
         "  -kernel FILE          Multiboot 2 image (also accepted positionally)\n"
+        "  --boot-disk FILE      boot the disk's MBR in real mode instead\n"
         "  -m N[KMG]             guest RAM (default 256 MiB)\n"
         "  --ram N               guest RAM in MiB\n"
         "  -serial stdio         serial console (none is rejected)\n"
@@ -309,6 +317,11 @@ static uint64_t parse_size(const char *s) {
 static void set_disk(const char *path) {
     if (strlen(path) >= sizeof disk_path) die("disk path too long");
     strncpy(disk_path, path, sizeof disk_path - 1);
+}
+
+static void set_boot_disk(const char *path) {
+    set_disk(path);
+    boot_from_disk = true;
 }
 
 static void parse_drive(const char *arg) {
@@ -1719,7 +1732,21 @@ static uint32_t io_in(uint16_t port, unsigned size) {
 
 /* ------------------------------------------------------------------ io out */
 
+/* The port a real-mode BIOS stub writes its vector number to; see the BIOS
+ * section below.  Declared here because io_out answers the service. */
+#define BIOS_SERVICE_PORT 0x50u   /* an 8-bit port: the stub uses `out al, imm8` */
+static void bios_service(unsigned intno);
+
 static void io_out(uint16_t port, uint32_t value) {
+    /* A real-mode boot sector's int n is routed to a stub that writes its
+     * vector number here.  The kernel never runs in real mode, so a write to
+     * this port from protected mode is ignored. */
+    if (boot_from_disk && port == BIOS_SERVICE_PORT) {
+        struct kvm_sregs s;
+        if (ioctl(vcpu_fd, KVM_GET_SREGS, &s) == 0 && !(s.cr0 & 1))
+            bios_service(value & 0xFF);
+        return;
+    }
     if (port >= 0x3F8 && port <= 0x3FF) {
         serial_out(port, value);
         return;
@@ -1782,7 +1809,387 @@ static void io_out(uint16_t port, uint32_t value) {
      * reports the device as absent instead of receiving invented data. */
 }
 
-/* ---------------------------------------------------------------- KVM setup */
+/* ------------------------------------------------------- BIOS (disk boot) */
+
+/* A real-mode boot sector expects firmware services: int 10h for the screen,
+ * int 13h for the disk, int 15h for A20 and the memory map, int 12h/16h/1Ah
+ * for base memory, the keyboard and the tick counter.  Under KVM the CPU runs
+ * the boot code natively; only the services need a model.  Every interrupt
+ * vector points at a stub that pushes its number through a private I/O port,
+ * so the instruction that needs the service is the one that exits to the host,
+ * which answers it and performs the iret itself.  Typed input is taken from
+ * the serial console, so a boot menu is selectable here exactly as it is on
+ * hardware; with no key pending int 16h reports "no key" and a menu times
+ * out. */
+
+#define BIOS_STUB_BASE 0xF0000ull
+#define BIOS_STUB_STRIDE 16u
+#define BIOS_EXT_MEM_KB 639u          /* conventional memory reported to the guest */
+
+static uint8_t *gpa_ptr(uint32_t phys, uint32_t n);
+static void ata_reset(void);
+static int bios_key = -1;      /* typeahead peeked by int 16h AH=01 */
+
+static void bios_ivt_install(void) {
+    uint8_t *ivt = gpa_ptr(0, 1024);
+    if (!ivt) return;
+    memset(ivt, 0, 1024);
+    for (unsigned n = 0; n < 256; n++) {
+        uint8_t *stub = gpa_ptr((uint32_t)(BIOS_STUB_BASE + n * BIOS_STUB_STRIDE),
+                                BIOS_STUB_STRIDE);
+        if (!stub) break;
+        memset(stub, 0x90, BIOS_STUB_STRIDE);
+        /* push ax; mov $n, al; out al, 0x50 - an I/O exit is delivered to
+         * userspace on every host, unlike hlt, which an in-kernel irqchip may
+         * absorb.  AX is pushed so the service can restore the caller's AL. */
+        stub[0] = 0x50;
+        stub[1] = 0xB0;
+        stub[2] = (uint8_t)n;
+        stub[3] = 0xE6;                       /* out al, imm8 */
+        stub[4] = (uint8_t)BIOS_SERVICE_PORT;
+        uint16_t off = (uint16_t)(n * BIOS_STUB_STRIDE);
+        uint16_t seg = (uint16_t)(BIOS_STUB_BASE >> 4);
+        ivt[n * 4 + 0] = (uint8_t)(off & 0xFF);
+        ivt[n * 4 + 1] = (uint8_t)(off >> 8);
+        ivt[n * 4 + 2] = (uint8_t)(seg & 0xFF);
+        ivt[n * 4 + 3] = (uint8_t)(seg >> 8);
+    }
+}
+
+static inline uint8_t *gpa_ptr(uint32_t phys, uint32_t n) {
+    if ((uint64_t)phys + n > ram_size) return NULL;
+    return ram + phys;
+}
+
+static uint16_t gm16(uint32_t a) {
+    uint8_t *p = gpa_ptr(a, 2);
+    return p ? (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8)) : 0;
+}
+
+static uint32_t gm32(uint32_t a) {
+    uint8_t *p = gpa_ptr(a, 4);
+    if (!p) return 0;
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* One 64 KiB bounce buffer: the DAP can name a buffer above the RAM the host
+ * mapped, so the read is bounds-checked before a byte reaches the guest. */
+static uint8_t bios_buf[65536];
+
+static int bios_disk_read(uint64_t lba, uint32_t count, uint32_t dest) {
+    if (disk_fd < 0 || !count) return 0x04;             /* no drive / no sectors */
+    if (lba >= disk_sectors || count > disk_sectors - lba) return 0x04;
+    uint64_t bytes = (uint64_t)count * 512;
+    if ((uint64_t)dest + bytes > ram_size) return 0x09; /* DMA boundary */
+    last_activity = now_ms();
+    while (count) {
+        uint32_t n = count > 128 ? 128 : count;
+        ssize_t got = pread(disk_fd, bios_buf, (size_t)n * 512, (off_t)(lba * 512));
+        if (got != (ssize_t)((size_t)n * 512)) return 0x04;
+        memcpy(ram + dest, bios_buf, (size_t)n * 512);
+        dest += n * 512;
+        lba += n;
+        count -= n;
+    }
+    return 0;
+}
+
+static int bios_serial_mirror;      /* SPIRAL_VM_BIOS_SERIAL: int 10h to COM1 */
+
+static void bios_teletype(uint8_t c) {
+    static uint8_t last;
+    /* The boot code writes COM1 itself, so mirroring int 10h here would print
+     * every character twice.  Only a sector that has no serial driver of its
+     * own needs this, which is what the environment variable is for. */
+    if (!bios_serial_mirror) return;
+    switch (c) {
+    case '\n':
+        if (last != '\r') serial_out(0x3F8, '\r');
+        serial_out(0x3F8, '\n');
+        break;
+    case '\r':
+        serial_out(0x3F8, '\r');
+        break;
+    case '\b':
+        serial_out(0x3F8, '\b');
+        serial_out(0x3F8, ' ');
+        serial_out(0x3F8, '\b');
+        break;
+    default:
+        serial_out(0x3F8, c);
+        break;
+    }
+    last = c;
+}
+
+/* The memory map an int 15h/0xE820 caller expects: conventional memory, the
+ * VGA/BIOS hole, the rest of the guest's RAM, and the top of the 4 GiB space
+ * as reserved so nothing allocates over the framebuffer BAR. */
+static unsigned bios_e820_entry(unsigned index, uint64_t *base, uint64_t *len,
+                                uint32_t *type) {
+    uint64_t above = ram_size > 0x100000ull ? ram_size - 0x100000ull : 0;
+    switch (index) {
+    case 0: *base = 0; *len = 0x9FC00ull; *type = 1; return 1;
+    case 1: *base = 0x9FC00ull; *len = 0x400ull; *type = 2; return 1;
+    case 2:
+        if (!above) return 0;
+        *base = 0x100000ull; *len = above; *type = 1; return 1;
+    case 3:
+        if (!above) return 0;
+        *base = ram_size; *len = 0x100000000ull - ram_size; *type = 2; return 1;
+    default: return 0;
+    }
+}
+
+/* Emulate the interrupt that stopped the vCPU, then perform the iret.  The
+ * caller's frame is six bytes wide because real mode pushes 16-bit values,
+ * and the stub adds a saved AX, so the frame starts eight bytes above SP. */
+static void bios_service(unsigned intno) {
+    struct kvm_regs regs;
+    struct kvm_sregs sregs;
+    if (ioctl(vcpu_fd, KVM_GET_REGS, &regs) < 0) return;
+    if (ioctl(vcpu_fd, KVM_GET_SREGS, &sregs) < 0) return;
+
+    /* The stub pushed the caller's AX before loading the vector number. */
+    uint32_t ax = gm16((uint32_t)(sregs.ss.base + (regs.rsp & 0xFFFF)));
+    uint32_t bx = (uint32_t)(regs.rbx & 0xFFFF);
+    uint32_t cx = (uint32_t)(regs.rcx & 0xFFFF);
+    uint32_t dx = (uint32_t)(regs.rdx & 0xFFFF);
+    uint32_t si = (uint32_t)(regs.rsi & 0xFFFF);
+    uint32_t di = (uint32_t)(regs.rdi & 0xFFFF);
+    uint32_t ds = (uint32_t)sregs.ds.base;
+    uint32_t es = (uint32_t)sregs.es.base;
+    uint32_t ss = (uint32_t)sregs.ss.base;
+    uint32_t new_cf = 0, new_zf = 0;
+    uint16_t out_ax = (uint16_t)ax, out_bx = (uint16_t)bx;
+    uint16_t out_cx = (uint16_t)cx, out_dx = (uint16_t)dx;
+    bool iret = true;
+    bool e820_ok = false;
+
+    if (getenv("SPIRAL_VM_TRACE"))
+        fprintf(stderr, "bios: int %02x ax=%04x bx=%04x cx=%04x dx=%04x "
+                        "rip=%08llx cs=%04x\n",
+                intno, (unsigned)ax, (unsigned)bx, (unsigned)cx, (unsigned)dx,
+                (unsigned long long)regs.rip, (unsigned)sregs.cs.selector);
+
+    switch (intno) {
+    case 0x10: {                             /* video */
+        uint8_t ah = (uint8_t)(ax >> 8);
+        if (ah == 0x0E) {
+            bios_teletype((uint8_t)ax);      /* AL = character */
+            out_ax = (uint16_t)ax;
+        } else if (ah == 0x00) {             /* set mode: there is no text VGA */
+            out_ax = (uint16_t)ax;
+        } else if (ah == 0x03) {             /* cursor position */
+            out_dx = 0;
+            out_cx = 0;
+        } else if (ah == 0x0F) {             /* current mode */
+            out_ax = (uint16_t)(0x0003 | (ax & 0x00FF));
+            out_bx = (uint16_t)(80 | (25 << 8));
+        }
+        break;
+    }
+    case 0x11:                               /* video parameter table: absent */
+        break;
+    case 0x12:                               /* base memory, KiB */
+        out_ax = BIOS_EXT_MEM_KB;
+        break;
+    case 0x13: {                             /* disk */
+        uint8_t ah = (uint8_t)(ax >> 8);
+        uint16_t status = 0;
+        if (ah == 0x00) {                    /* reset */
+            ata_reset();
+        } else if (ah == 0x08) {             /* drive parameters */
+            out_cx = 63;                     /* sectors per track, cylinder hi bits */
+            out_dx = (uint16_t)(1 | (15 << 8));
+        } else if (ah == 0x41) {             /* extensions present */
+            out_bx = 0xAA55;
+            out_ax = (uint16_t)(0x4100 | (ax & 0xFF));
+        } else if (ah == 0x42) {             /* extended read, DAP at DS:SI */
+            uint32_t dap = ds + si;
+            uint16_t count = gm16(dap + 2);
+            uint16_t off = gm16(dap + 4);
+            uint16_t seg = gm16(dap + 6);
+            uint32_t lba = gm32(dap + 8);
+            uint32_t hi = gm32(dap + 12);
+            uint64_t full = (uint64_t)lba | ((uint64_t)hi << 32);
+            status = (uint16_t)bios_disk_read(full, count, ((uint32_t)seg << 4) + off);
+            if (!status)
+                out_ax = (uint16_t)(count > 0x7F ? 0x7F : count);   /* AL = read */
+        } else if (ah == 0x02) {             /* CHS read */
+            uint8_t count = (uint8_t)(ax & 0xFF);
+            uint32_t cyl = (uint32_t)(((cx & 0xC0) << 2) | (cx & 0xFF));
+            uint32_t head = (uint32_t)(dx >> 8);
+            uint32_t sector = (uint32_t)(cx & 0x3F);
+            if (!sector) status = 0x04;
+            else {
+                uint64_t lba = ((uint64_t)cyl * 16 + head) * 63 + (sector - 1);
+                status = (uint16_t)bios_disk_read(lba, count, es + (bx & 0xFFFF));
+            }
+            if (!status) out_ax = (uint16_t)(count << 8);
+        } else {
+            status = 0x01;                   /* invalid function */
+        }
+        if (status) {
+            out_ax = (uint16_t)((status << 8) | (ax & 0xFF));
+            new_cf = 1;
+        }
+        break;
+    }
+    case 0x15: {                             /* system services */
+        uint8_t ah = (uint8_t)(ax >> 8);
+        uint8_t al = (uint8_t)(ax & 0xFF);
+        if (ax == 0x2401) {                  /* enable A20: always on */
+            out_ax = 0;
+        } else if (ax == 0x2402) {           /* A20 status */
+            out_ax = 0x0001;
+        } else if (ax == 0x2400 || ax == 0x2403) {
+            out_ax = 0;
+        } else if (ax == 0xE820) {
+            uint32_t index = (uint32_t)(bx & 0xFFFF);
+            uint64_t base = 0, len = 0;
+            uint32_t type = 0;
+            if (!bios_e820_entry(index, &base, &len, &type)) {
+                new_cf = 1;                  /* end of the map */
+            } else {
+                uint32_t dst = es + di;
+                unsigned size = cx >= 24 ? 24 : 20;
+                uint8_t *p = gpa_ptr(dst, size);
+                if (!p) {
+                    new_cf = 1;
+                } else {
+                    memset(p, 0, size);
+                    for (unsigned b = 0; b < 8; b++) {
+                        p[b] = (uint8_t)(base >> (b * 8));
+                        p[8 + b] = (uint8_t)(len >> (b * 8));
+                    }
+                    for (unsigned b = 0; b < 4; b++)
+                        p[16 + b] = (uint8_t)(type >> (b * 8));
+                    out_ax = (uint16_t)((0xE820 << 8) | 0x00);
+                    out_bx = (uint16_t)(index + 1);
+                    out_cx = (uint16_t)size;
+                    out_dx = 0x4150;
+                    e820_ok = true;      /* EAX/EDX carry a 32-bit signature */
+                }
+            }
+        } else if (ax == 0xE801) {           /* memory above 1 MiB / above 16 MiB */
+            /* AX = KiB between 1 and 16 MiB, BX = 64 KiB blocks above 16 MiB,
+             * CX/DX the same pair.  Reporting a constant here made a boot
+             * loaders see the wrong machine size. */
+            uint64_t above1 = ram_size > 0x100000ull ? ram_size - 0x100000ull : 0;
+            uint64_t low_kb = above1 >> 10;
+            if (low_kb > 0xF000) low_kb = 0xF000;     /* 15 MiB window */
+            uint64_t high_64k = ram_size > 0x1000000ull
+                                  ? (ram_size - 0x1000000ull) >> 16 : 0;
+            if (high_64k > 0xFFFF) high_64k = 0xFFFF;
+            out_ax = (uint16_t)low_kb;
+            out_bx = (uint16_t)high_64k;
+            out_cx = out_ax;
+            out_dx = out_bx;
+        } else if (ah == 0x88) {             /* extended memory, KiB */
+            uint64_t kb = (ram_size > 0x100000ull ? ram_size - 0x100000ull : 0) >> 10;
+            out_ax = (uint16_t)(kb > 0xFFFF ? 0xFFFF : kb);
+        } else if (ax == 0x8600 || ax == 0x8601) {
+            out_ax = 0;                      /* delay: the host clock is enough */
+        } else if (ah == 0x86) {
+            out_ax = 0;
+        } else {
+            new_cf = 1;                      /* unsupported */
+            out_ax = (uint16_t)(0x8600 | al);
+        }
+        break;
+    }
+    case 0x16: {                             /* keyboard: serial input */
+        uint8_t ah = (uint8_t)(ax >> 8);
+        if (ah == 0x01 && bios_key < 0 && serial_has_data())
+            bios_key = serial_pop() & 0xFF;
+        if (ah == 0x00 && bios_key < 0 && serial_has_data())
+            bios_key = serial_pop() & 0xFF;
+        if (bios_key >= 0 && (ah == 0x00 || ah == 0x01)) {
+            out_ax = (uint16_t)((0x00 << 8) | bios_key);   /* AH = scan code */
+            new_zf = 0;
+            if (ah == 0x00) bios_key = -1;    /* AH=01 peeks, AH=00 consumes */
+        } else {
+            out_ax = 0;
+            new_zf = 1;
+        }
+        break;
+    }
+    case 0x1A: {                             /* tick counter */
+        if ((uint8_t)(ax >> 8) == 0) {
+            uint64_t ms = now_ms();
+            uint32_t ticks = (uint32_t)(ms * 182u / 10000u);
+            out_cx = (uint16_t)(ticks >> 16);
+            out_dx = (uint16_t)ticks;
+            out_ax = 0;
+        }
+        break;
+    }
+    case 0x00: case 0x06: case 0x0D: case 0x0E: {
+        /* A real-mode fault: the boot code is broken, and re-running the
+         * faulting instruction would loop forever.  Name the address. */
+        static const char *const names[] = {
+            "divide error", "invalid opcode", "general protection",
+            "page fault",
+        };
+        unsigned which = intno == 0x00 ? 0 : intno == 0x06 ? 1 :
+                         intno == 0x0D ? 2 : 3;
+        fprintf(stderr, "spiral-vm: guest %s in the boot code at %04x:%04x, "
+                        "stopping (rip=%08llx cs=%04x base=%08llx ss=%08llx "
+                        "rsp=%08llx)\n", names[which],
+                gm16(ss + (uint32_t)(regs.rsp & 0xFFFF) + 4),
+                gm16(ss + (uint32_t)(regs.rsp & 0xFFFF) + 2),
+                (unsigned long long)regs.rip, (unsigned)sregs.cs.selector,
+                (unsigned long long)sregs.cs.base,
+                (unsigned long long)sregs.ss.base,
+                (unsigned long long)regs.rsp);
+        exit_code = 1;
+        stop = true;
+        iret = false;
+        break;
+    }
+    case 0x19:                               /* reboot */
+        fprintf(stderr, "spiral-vm: guest requested a reboot (int 19h)\n");
+        stop = true;
+        iret = false;
+        break;
+    default:
+        break;                               /* unsupported: return unchanged */
+    }
+
+    if (!iret) return;
+
+    /* iret: pop IP, CS and FLAGS, then resume with the caller's flags plus the
+     * CF/ZF the service returns. */
+    uint32_t frame = ss + (uint32_t)(regs.rsp & 0xFFFF) + 2;
+    uint16_t ip = gm16(frame);
+    uint16_t cs = gm16(frame + 2);
+    uint16_t flags = gm16(frame + 4);
+    regs.rsp = (regs.rsp + 8) & 0xFFFF;
+    regs.rip = ip;
+    regs.rflags = (uint64_t)((flags & ~0x8D5u) | 0x2u) | new_cf | (new_zf ? 0x40u : 0);
+    regs.rax = (regs.rax & 0xFFFFFFFFFFFF0000ull) | out_ax;
+    regs.rbx = (regs.rbx & 0xFFFFFFFFFFFF0000ull) | out_bx;
+    regs.rcx = (regs.rcx & 0xFFFFFFFFFFFF0000ull) | out_cx;
+    regs.rdx = (regs.rdx & 0xFFFFFFFFFFFF0000ull) | out_dx;
+    if (e820_ok) {
+        regs.rax = (regs.rax & 0xFFFFFFFF00000000ull) | 0x534D4150ull;
+        regs.rdx = (regs.rdx & 0xFFFFFFFF00000000ull) | 0x534D4150ull;
+    }
+    sregs.cs.base = (uint64_t)cs << 4;
+    sregs.cs.limit = 0xFFFF;
+    sregs.cs.selector = cs;
+    sregs.cs.type = 11;
+    sregs.cs.s = 1;
+    sregs.cs.present = 1;
+    sregs.cs.dpl = 0;
+    sregs.cs.db = 0;
+    sregs.cs.l = 0;
+    sregs.cs.g = 0;
+    if (ioctl(vcpu_fd, KVM_SET_SREGS, &sregs) < 0) return;
+    if (ioctl(vcpu_fd, KVM_SET_REGS, &regs) < 0) return;
+}
 
 /* The page reserved with KVM_SET_TSS_ADDR; the guest's TR points into it. */
 #define KVM_TSS_PAGE    0xFFFBD000UL
@@ -1859,6 +2266,82 @@ static int program_entry_state(int vcpu, uint32_t entry, uint32_t mb2_addr) {
     regs.rax = 0x36D76289;           /* Multiboot 2 boot magic */
     regs.rbx = mb2_addr;
     regs.rsp = 0;
+    if (ioctl(vcpu, KVM_SET_REGS, &regs) < 0) return -1;
+    return 0;
+}
+
+/* Real mode as firmware leaves it for a boot sector: CS:0000 -> 0000:7C00,
+ * flat 64 KiB data segments, IF=0, and DL naming the boot drive.  Paging and
+ * long mode are off; the boot code turns them on itself, exactly as it does
+ * on a physical machine. */
+static int program_real_mode_state(int vcpu) {
+    struct kvm_sregs sregs;
+    memset(&sregs, 0, sizeof sregs);
+    if (ioctl(vcpu, KVM_GET_SREGS, &sregs) < 0) return -1;
+
+    struct kvm_segment code;
+    memset(&code, 0, sizeof code);
+    /* Firmware transfers control with `ljmp 0000:7C00`, so both the base and
+     * the pushed CS are 0 and every offset in the sector is a physical low
+     * address.  A nonzero base would make the iret frame (which stores the
+     * 16-bit offset, not the linear address) return into the IVT. */
+    code.base = 0;
+    code.limit = 0xFFFF;
+    code.selector = 0;
+    code.type = 11;                 /* execute/read, accessed */
+    code.present = 1;
+    code.dpl = 0;
+    code.db = 0;                    /* 16-bit code */
+    code.s = 1;
+    code.l = 0;
+    code.g = 0;
+
+    struct kvm_segment data;
+    memset(&data, 0, sizeof data);
+    data.base = 0;
+    data.limit = 0xFFFF;
+    data.selector = 0;
+    data.type = 3;                  /* read/write, accessed */
+    data.present = 1;
+    data.dpl = 0;
+    data.db = 0;
+    data.s = 1;
+    data.l = 0;
+    data.g = 0;
+
+    /* A boot sector may turn on protected mode itself (a realmode-to-flat
+     * trampoline), and Intel rejects a protected-mode entry with an unusable
+     * TR.  Point TR at the reserved page from the start, exactly as the
+     * kernel entry path does, so the guest can enable PE in either mode. */
+    struct kvm_segment tss;
+    memset(&tss, 0, sizeof tss);
+    tss.base = KVM_TSS_PAGE;
+    tss.limit = 0x67;
+    tss.selector = 0x28;
+    tss.type = 11;                  /* busy 32-bit TSS */
+    tss.present = 1;
+    tss.dpl = 0;
+    tss.db = 0;
+    tss.s = 0;
+    tss.g = 0;
+
+    sregs.cs = code;
+    sregs.ds = sregs.es = sregs.fs = sregs.gs = data;
+    sregs.ss = data;
+    sregs.tr = tss;
+    sregs.ldt.unusable = 1;
+    sregs.cr0 = 0;                  /* real mode: PE and PG off */
+    sregs.cr3 = 0;
+    sregs.cr4 = 0;
+    sregs.efer = 0;
+    if (ioctl(vcpu, KVM_SET_SREGS, &sregs) < 0) return -1;
+
+    struct kvm_regs regs;
+    memset(&regs, 0, sizeof regs);
+    regs.rip = 0x7C00;
+    regs.rsp = 0x7C00;
+    regs.rflags = 0x02;             /* reserved bit 1, interrupts off */
+    regs.rdx = 0x80;                /* DL = first fixed disk */
     if (ioctl(vcpu, KVM_SET_REGS, &regs) < 0) return -1;
     return 0;
 }
@@ -1948,8 +2431,13 @@ static void kvm_init(uint32_t entry, uint32_t mb2_addr) {
     }
     /* Only the boot CPU is programmed.  The APs stay in their reset state and
      * KVM's in-kernel local APIC starts them when the guest sends INIT/SIPI. */
-    if (program_entry_state(vcpu_tab[0].fd, entry, mb2_addr) < 0)
+    if (boot_from_disk) {
+        if (program_real_mode_state(vcpu_tab[0].fd) < 0)
+            die("cannot program the real-mode boot state: %s (%s)",
+                strerror(errno), "KVM refused CS.base=0x7C00/CR0.PE=0");
+    } else if (program_entry_state(vcpu_tab[0].fd, entry, mb2_addr) < 0) {
         die("cannot program the guest entry state: %s", strerror(errno));
+    }
 }
 
 /* ----------------------------------------------------------------- ivshmem */
@@ -2214,11 +2702,29 @@ static void run_guest(struct vcpu *self) {
             exit_code = 1;
             return;
         }
-        case KVM_EXIT_INTERNAL_ERROR:
-            fprintf(stderr, "spiral-vm: KVM internal error 0x%x\n",
+        case KVM_EXIT_INTERNAL_ERROR: {
+            struct kvm_regs r;
+            struct kvm_sregs s;
+            fprintf(stderr, "spiral-vm: KVM internal error 0x%x",
                     run->internal.suberror);
+            if (ioctl(vcpu_fd, KVM_GET_REGS, &r) == 0 &&
+                ioctl(vcpu_fd, KVM_GET_SREGS, &s) == 0)
+                fprintf(stderr, " at rip=%08llx cs=%04x base=%08llx "
+                                "cr0=%08llx",
+                        (unsigned long long)r.rip, (unsigned)s.cs.selector,
+                        (unsigned long long)s.cs.base,
+                        (unsigned long long)s.cr0);
+            /* suberror 1 is KVM_INTERNAL_ERROR_EMULATION; the numbers in
+             * data[] are diagnostics only, so print them rather than
+             * dereferencing anything the host handed over. */
+            if (run->internal.suberror == 1)
+                for (unsigned i = 0; i < run->internal.ndata && i < 4; i++)
+                    fprintf(stderr, " d%u=%llx", i,
+                            (unsigned long long)run->internal.data[i]);
+            fprintf(stderr, "\n");
             exit_code = 1;
             return;
+        }
         case KVM_EXIT_SYSTEM_EVENT:
             exit_code = 0;
             return;
@@ -2280,6 +2786,8 @@ int main(int argc, char **argv) {
             parse_drive(argv[++i]);
         } else if (!strcmp(a, "--disk") && i + 1 < argc) {
             set_disk(argv[++i]);
+        } else if (!strcmp(a, "--boot-disk") && i + 1 < argc) {
+            set_boot_disk(argv[++i]);
         } else if (!strcmp(a, "--usb-keys")) {
             usb_keys = true;
         } else if ((!strcmp(a, "-smp") || !strcmp(a, "--smp")) && i + 1 < argc) {
@@ -2301,7 +2809,10 @@ int main(int argc, char **argv) {
             die("unexpected argument %s", a);
         }
     }
-    if (!kernel) die("no kernel image (use -kernel FILE or --help)");
+    if (kernel && boot_from_disk)
+        die("-kernel and --boot-disk are mutually exclusive");
+    if (!kernel && !boot_from_disk)
+        die("no kernel image (use -kernel FILE, --boot-disk FILE or --help)");
 
     setvbuf(stdout, NULL, _IONBF, 0);
     signal(SIGINT, on_signal);
@@ -2323,13 +2834,26 @@ int main(int argc, char **argv) {
 
     ram_alloc();
     uint32_t entry = 0;
-    load_elf(kernel, &entry);
+    if (boot_from_disk) {
+        bios_ivt_install();     /* IVT + one hlt stub per BIOS service */
+        bios_serial_mirror = getenv("SPIRAL_VM_BIOS_SERIAL") != NULL;
+    } else {
+        load_elf(kernel, &entry);
+    }
     build_acpi();
     uint32_t mb2_size = 0;
     build_mb2(&mb2_size);
     pci_build();
     xhci_ports_init();
     disk_open();
+    if (boot_from_disk) {
+        if (disk_fd < 0) die("cannot open boot disk %s", disk_path);
+        ssize_t got = pread(disk_fd, ram + 0x7C00, 512, 0);
+        if (got != 512)
+            die("cannot read the MBR from %s: %s", disk_path, strerror(errno));
+        fprintf(stderr, "spiral-vm: MBR %02x%02x%02x%02x... loaded at 0000:7C00\n",
+                ram[0x7C00], ram[0x7C01], ram[0x7C02], ram[0x7C03]);
+    }
     ivshmem_open();
 
     if (disk_fd < 0)
@@ -2339,10 +2863,16 @@ int main(int argc, char **argv) {
     atexit(terminal_restore);
     int status = 0;
     kvm_init(entry, MB2_ADDR);
-    fprintf(stderr, "spiral-vm: %s, %lu MiB, %d vCPU%s, entry %08x, "
-                    "Multiboot 2 at %08x\n",
-            kernel, (unsigned long)ram_mib, ncpu, ncpu == 1 ? "" : "s",
-            entry, MB2_ADDR);
+    if (boot_from_disk)
+        fprintf(stderr, "spiral-vm: boot disk %s, %lu MiB, %d vCPU%s, "
+                        "real-mode MBR at 0000:7C00, %lu sectors\n",
+                disk_path, (unsigned long)ram_mib, ncpu,
+                ncpu == 1 ? "" : "s", (unsigned long)disk_sectors);
+    else
+        fprintf(stderr, "spiral-vm: %s, %lu MiB, %d vCPU%s, entry %08x, "
+                        "Multiboot 2 at %08x\n",
+                kernel, (unsigned long)ram_mib, ncpu, ncpu == 1 ? "" : "s",
+                entry, MB2_ADDR);
     {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);

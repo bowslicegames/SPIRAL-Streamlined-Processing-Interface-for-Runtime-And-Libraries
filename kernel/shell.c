@@ -496,7 +496,8 @@ static int b_install(int argc, char **argv, stream_t *in, stream_t *out,
     (void)in;
     if (argc < 2) {
         block_summary(out);
-        stream_printf(out, "usage: install N yes  - erase disk N and install the current tree\n");
+        stream_printf(out, "usage: install N yes       - erase disk N and install a bootable system\n");
+        stream_printf(out, "       install N dual yes  - keep what is on disk N and add Spiral\n");
         return 0;
     }
     int idx = 0;
@@ -506,12 +507,31 @@ static int b_install(int argc, char **argv, stream_t *in, stream_t *out,
     }
     const block_dev_t *bd = block_at(idx);
     if (!bd) { stream_printf(err, "install: no such disk\n"); return 1; }
-    if (argc < 3 || strcmp(argv[2], "yes") != 0) {
-        stream_printf(out, "install: this erases %s (%llu MiB); repeat with 'yes'\n",
-                      bd->name, (unsigned long long)block_capacity_bytes(idx) >> 20);
+
+    bool dual = argc > 2 && !strcmp(argv[2], "dual");
+    int pos = dual ? 3 : 2;
+    if (argc <= pos || strcmp(argv[pos], "yes") != 0) {
+        if (dual)
+            stream_printf(out,
+                          "install: dual boot on %s (%llu MiB): existing partitions and the\n"
+                          "install: MBR stay, Spiral gets a boot partition and a spiralfs root\n"
+                          "install: at the end of the disk, and the boot menu offers both.\n"
+                          "install: repeat with 'dual yes' to write it\n",
+                          bd->name, (unsigned long long)block_capacity_bytes(idx) >> 20);
+        else
+            stream_printf(out, "install: this erases %s (%llu MiB); repeat with 'yes'\n",
+                          bd->name, (unsigned long long)block_capacity_bytes(idx) >> 20);
         return 0;
     }
-    int rc = installer_install((block_dev_t *)bd, fs_root(), out);
+    /* Installing over the disk the live system booted from: the tree is in
+     * memory, so stop the background snapshot writer before the table goes. */
+    if (store_device() == idx) {
+        store_detach();
+        stream_printf(out, "install: detached the live store from %s\n", bd->name);
+    }
+    int rc = installer_install((block_dev_t *)bd,
+                               dual ? INSTALLER_DUAL : INSTALLER_WHOLE,
+                               fs_root(), out);
     if (rc < 0) { stream_printf(err, "install: failed (%d)\n", rc); return 1; }
     stream_printf(out, "install: done\n");
     return 0;
@@ -1146,6 +1166,15 @@ static int b_df(int argc, char **argv, stream_t *in, stream_t *out, stream_t *er
 
 static int b_sync(int argc, char **argv, stream_t *in, stream_t *out, stream_t *err) {
     (void)argc; (void)argv; (void)in;
+    if (installer_volume_ready()) {
+        if (!installer_sync_volume(true)) {
+            stream_printf(err, "sync: writing the installed volume failed\n");
+            return 1;
+        }
+        stream_printf(out, "sync: installed volume %s written (%lu changes)\n",
+                      installer_volume_path(), (unsigned long)fs_changes());
+        return 0;
+    }
     if (!store_ready()) {
         stream_printf(err, "sync: no ATA disk attached; the ramfs is volatile\n");
         return 1;
