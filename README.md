@@ -316,7 +316,7 @@ The pre-versioned rolling release is kept as `spiral v0.1.0 iso`. To boot a
 published image:
 
 ```sh
-qemu-system-x86_64 -cdrom spiral-os-<version>.iso -m 256M
+qemu-system-x86_64 -cdrom spiral-os-<version>-x86_64.iso -m 256M
 ```
 
 ### Container image

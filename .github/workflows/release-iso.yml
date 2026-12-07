@@ -159,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ steps.tag.outputs.version }}"
-          iso="spiral-os-${version}.iso"
+          iso="spiral-os-${version}-x86_64.iso"
 
           # scripts/mkiso.sh writes both the BIOS El Torito core and the
           # UEFI FAT boot image, so there is no host-firmware default and no

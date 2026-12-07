@@ -1,0 +1,115 @@
+name: Rename release assets by architecture
+
+# v1.1.0-v1.1.5 were published with an architecture-neutral ISO name. Rename
+# those assets (and the references in their release notes) so the x86_64
+# architecture is explicit, matching the names new releases use.
+#
+# This is a one-shot migration: it runs when this file lands on main, or by
+# hand from the Actions tab. It is idempotent, so running it again is safe.
+# No arm64 image is produced here: Spiral has no arm64 build yet.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/rename-release-assets.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rename-release-assets
+  cancel-in-progress: false
+
+jobs:
+  rename:
+    name: Rename x86_64 assets in v1.1.0-v1.1.5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Rename each release's ISO and checksum entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}"
+
+          for version in 1.1.0 1.1.1 1.1.2 1.1.3 1.1.4 1.1.5; do
+            tag="v${version}"
+            old="spiral-os-${version}.iso"
+            new="spiral-os-${version}-x86_64.iso"
+            echo "== ${tag}: ${old} -> ${new} =="
+
+            assets="$(gh api "${api}/releases/tags/${tag}" --jq '.assets[] | "\(.id) \(.name)"')"
+            old_id="$(printf '%s\n' "$assets" | awk -v n="$old" '$2 == n { print $1 }')"
+            if [ -n "$old_id" ]; then
+              # PATCH renames in place: the uploaded bytes and digest are kept.
+              gh api --method PATCH "${api}/releases/assets/${old_id}" \
+                -f name="${new}" >/dev/null
+              echo "renamed asset ${old_id} (${old} -> ${new})"
+            elif printf '%s\n' "$assets" | awk -v n="$new" '$2 == n { found = 1 } END { exit !found }'; then
+              echo "already renamed"
+            else
+              echo "::error::${tag} has neither ${old} nor ${new}"
+              exit 1
+            fi
+
+            tmp="$(mktemp -d)"
+            gh release download "$tag" --pattern SHA256SUMS --dir "$tmp" --clobber
+            python3 - "$tmp/SHA256SUMS" "$old" "$new" <<'PY'
+          import sys
+
+          path, old, new = sys.argv[1:]
+          rows = []
+          with open(path) as handle:
+              for line in handle:
+                  fields = line.split()
+                  if len(fields) == 2 and fields[1] == old:
+                      line = f"{fields[0]}  {new}\n"
+                  rows.append(line)
+          with open(path, "w") as handle:
+              handle.writelines(rows)
+          print("".join(rows), end="")
+          PY
+            gh release upload "$tag" "$tmp/SHA256SUMS" --clobber >/dev/null
+
+            # Keep the release notes' usage example on the same file name.
+            gh api "${api}/releases/tags/${tag}" --jq .body > "$tmp/notes.md"
+            python3 - "$tmp/notes.md" "$old" "$new" <<'PY'
+          import sys
+
+          path, old, new = sys.argv[1:]
+          with open(path) as handle:
+              body = handle.read()
+          with open(path, "w") as handle:
+              handle.write(body.replace(old, new))
+          PY
+            gh release edit "$tag" --notes-file "$tmp/notes.md"
+            rm -rf "$tmp"
+
+            gh api "${api}/releases/tags/${tag}" \
+              --jq '.assets[] | "asset \(.name) (\(.size) bytes)"'
+          done
+
+      - name: Verify the renamed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}"
+          for version in 1.1.0 1.1.1 1.1.2 1.1.3 1.1.4 1.1.5; do
+            tag="v${version}"
+            iso="spiral-os-${version}-x86_64.iso"
+            names="$(gh api "${api}/releases/tags/${tag}" --jq '.assets[].name')"
+            if ! printf '%s\n' "$names" | grep -Fqx "$iso"; then
+              echo "::error::${tag} is missing ${iso}"
+              exit 1
+            fi
+            if ! printf '%s\n' "$names" | grep -Fqx SHA256SUMS; then
+              echo "::error::${tag} is missing SHA256SUMS"
+              exit 1
+            fi
+            echo "${tag}: ${iso} present"
+          done
