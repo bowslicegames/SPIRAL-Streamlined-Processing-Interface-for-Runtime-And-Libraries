@@ -324,8 +324,9 @@ known-answer vectors, X.509 chain and hostname validation (positive and
 negative cases), TLS 1.3/1.2 record and key-schedule tests, the HTML tree
 builder, the CSS parser/cascade, page layout (block/inline/flex/grid/table,
 images, forms, reflow), URL parsing/resolution, image decoders, browser tabs,
-find, zoom and coding, window-resize geometry, and a final heap consistency
-check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs spiral-vm with
+find, zoom and coding, window-manager geometry (edges, minimum size, screen
+clamp, title buttons, snap tiles, settings parsing), a synthetic
+Settings-touch-toggle click, and a final heap consistency check. `scripts/test.sh` builds with `-DSPIRAL_SELFTEST`, runs spiral-vm with
 its test-exit port and `--usb-keys`, and checks for a `SELFTEST: PASS` line.
 
 ## 10. Display, input and restartable sections
@@ -339,13 +340,18 @@ reached through the kernel's 2 MiB pages. `gfx.c` provides clipped fills,
 lines, rounded frames, 8x8 text from `font8x8.c`, and save/restore of the
 small rectangle under the pointer.
 
-`desktop.c` owns the screen: a 40 px bottom taskbar, seven windows
-(Terminal, Files, Editor, System, Sections, Network, Browser), a searchable launcher, title-bar
-dragging with minimise/maximise/close, focus, toasts, an on-screen keyboard
-and the pointer. There is no back buffer and no timer-driven repaint: every
-change marks dirty rectangles, `desktop_present` returns immediately when none
-are pending, and windows outside the damaged rectangle are skipped. The terminal window is a `STREAM_WINDOW` stream that also mirrors
-its output to COM1, so a headless serial session sees the same lines.
+`desktop.c` owns the screen: a 40 px bottom taskbar, eight windows
+(Terminal, Files, Editor, System, Sections, Network, Browser, Settings), a
+searchable launcher, title-bar dragging, resizing from all eight edges and
+corners with a visible grip and per-window minimums, edge snapping,
+minimise/maximise/close, focus, toasts, an on-screen keyboard, the manual
+touch switch and the pointer. Window content is clipped to its own frame, and
+a resize repaints the old and new rectangles rather than the whole screen.
+There is no back buffer and no timer-driven repaint: every change marks dirty
+rectangles, `desktop_present` returns immediately when none are pending, and
+windows outside the damaged rectangle are skipped. The terminal window is a
+`STREAM_WINDOW` stream that also mirrors its output to COM1, so a headless
+serial session sees the same lines.
 
 ### Input
 

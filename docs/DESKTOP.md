@@ -19,21 +19,43 @@ sections behind the Sections window.
 |                                               | System         |  |
 |                                               | heap, disk ... |  |
 +------------------------------------------------------------------+
-| APPS  Terminal  Files  Editor  System  Sections  KBD  7M DISK  13:46 |
+| APPS  Terminal  Files  System  KBD  SET  7M DISK  13:46 |
 +------------------------------------------------------------------+
 ```
 
-* **Taskbar** (40 px, bottom): the `APPS` button, one pill per open window,
-  `KBD`, the disk indicator and the CMOS clock and date. Clicking the active
-  pill minimises that window; clicking a dimmed pill restores it. Clicking the
-  disk indicator opens System. `KBD` is hidden below 900 px wide to keep the
-  pills readable.
-* **Windows**: Terminal, Files, Editor, System, Sections, Network and Browser.
-  Each has a title bar with the app icon and three buttons: yellow minimises,
-  green toggles maximise, red closes. Drag the title bar to move a window; double-click it to
-  maximise or restore. A maximised window fills the work area above the
-  taskbar. The initial layout puts the terminal on the left, Files top right
-  and System under it; Editor and Sections open centred on first use.
+* **Taskbar** (40 px, bottom): the `APPS` button, a pill per open window while
+  they fit (the focused window keeps one when space runs short), `KBD`, `SET`,
+  the disk indicator and the CMOS clock and date. Clicking the
+  active pill minimises that window; clicking a dimmed pill restores it.
+  Clicking the disk indicator opens System; `SET` opens Settings; `KBD`
+  toggles the on-screen keyboard. The right cluster (`KBD`, `SET`, disk and
+  clock) is reserved before any window pill, and the pills shrink to icons on
+  narrow frames. The taskbar is laid out down to around 410 px; below that it
+  cannot fit all of its controls. When the pills would not fit, the focused
+  window keeps its pill.
+* **Windows**: Terminal, Files, Editor, System, Sections, Network, Browser and
+  Settings. Each has a title bar with the app icon and three 20x20 buttons:
+  yellow minimises, green toggles maximise, red closes; the button under the
+  pointer is highlighted. Drag the title bar to move a window; double-click it
+  to maximise or restore. A maximised window fills the work area above the
+  taskbar, and dragging or resizing it restores the previous size first: a
+  title drag puts the pointer back on the same part of the title bar, and an
+  edge drag continues from the restored window's nearest edge.
+* **Resizing**: every window resizes from its four edges and four corners. The
+  grab band is 8 px inside the frame (plus the 2 px outside), and the
+  bottom-right corner has a visible three-line grip that brightens under the
+  pointer. Windows keep a per-app minimum size and clamp to the work area; the
+  cursor changes to the matching horizontal, vertical or diagonal arrow.
+  Content is clipped to the window frame, so a short window never paints text
+  over the desktop or its neighbour, and a drag repaints only the old and new
+  rectangles instead of the whole screen.
+* **Snapping**: while a title is dragged, the top edge previews a full-work-area
+  tile and the left/right edges preview half-screen tiles. Release to apply.
+  Snapping can be turned off in Settings.
+* **Open positioning**: the initial layout puts the terminal on the left, Files
+  top right and System under it; Editor, Sections, Network, Browser and
+  Settings open centred on first use. Settings can restore the opening layout
+  without closing any window.
 * **Pointer**: an arrow saved and restored from the framebuffer, so moving it
   does not repaint the window underneath.
 
@@ -199,6 +221,30 @@ the last restart duration. Clicking a row restarts that section; `Rolling
 restart` walks the whole table. Rows are only clickable for restartable
 sections; `core` explains that it has no restart path.
 
+## Settings
+
+`SET`, the launcher tile or `F9` opens Settings. Changes apply immediately and
+are written to `/home/user/.config/desktop.conf` in the ramfs. They survive a
+desktop or section restart, and a reboot once the ramfs snapshot lives on an
+attached disk; with no disk, System reports `/home` as volatile and the next
+boot starts from the defaults again.
+
+* **Touchscreen** — `On`/`Off` for the COM2 digitizer. Off mutes touch reports
+  at the input layer (they are drained, not queued) while the mouse and
+  keyboard keep working; on resumes from the next clean report. This is a
+  manual preference, independent of whether a panel is detected; the window
+  shows the touch report count and the last pointer source so an absent panel
+  is visible.
+* **On-screen keyboard** — same switch as `F1`, `KBD` and `desktop kbd`.
+* **Snap to screen edges** — enables or disables the tile preview above.
+* **Window layout / Reset** — returns the currently open windows to their
+  opening positions and sizes.
+
+The same switches are scriptable: `desktop touch on|off|toggle`,
+`desktop snap on|off|toggle`, `desktop kbd`, `desktop settings`. A missing or
+unreadable settings file leaves the defaults (touch on, snapping on, keyboard
+hidden).
+
 ## Keyboard
 
 | Key | Action |
@@ -211,6 +257,7 @@ sections; `core` explains that it has no restart path.
 | `F6` | open/focus Editor (welcome.txt when empty) |
 | `F7` | open/focus Network |
 | `F8` | open/focus Browser |
+| `F9` | open/focus Settings |
 | `Esc` | close the on-screen keyboard or the launcher |
 | any other key | goes to the focused window: Terminal, Editor, Files, Network or Browser |
 
@@ -222,11 +269,15 @@ and Files consume keys only while focused.
 PS/2 mouse on IRQ12; IntelliMouse 4-byte packets when the device reports id 3.
 The wheel scrolls the Files list and the Browser page.
 
-* Click a title bar to focus and drag; release to drop.
+* Click a title bar to focus and drag; release to drop. Dragging to within
+  10 px of the left or right edge (or 6 px of the top) shows a snap preview.
+* Drag any edge or corner to resize; the bottom-right grip is the easiest
+  target, and the pointer changes shape over every edge.
 * Click the yellow dot to minimise, green to maximise/restore, red to close.
 * Click a section row to restart it, or a launcher tile to launch it. The wheel
   pages the launcher and scrolls Files.
-* Click an on-screen keyboard key to type it.
+* Click an on-screen keyboard key to type it, or a Settings pill to toggle a
+  preference.
 
 ## Touchscreen protocol
 
@@ -255,7 +306,9 @@ Gestures are synthesised in `input.c`:
   No desktop widget consumes it yet (there is no context menu).
 
 The parser runs from the timer, so long presses fire even when no further
-reports arrive.
+reports arrive. Touch can be muted in Settings (or with `desktop touch off`);
+while muted the UART is still drained so a re-enable starts on a clean line,
+and a gesture that was in flight is reset instead of leaving a button held.
 
 Example, tapping the on-screen `q` key at (354, 649) on a 1024x768 screen:
 
@@ -345,8 +398,10 @@ everything is volatile.
   presents produce **0 frames**, measured with `desktop perf`.
 * **Clipped repaint.** A partial repaint draws every window but clips it to the
   dirty rectangle, and windows that do not intersect the rectangle are skipped
-  entirely. The terminal updates one text row at a time and the pointer saves
-  and restores the rectangle under it.
+  entirely. Each window is also clipped to its own frame, so resizing cannot
+  leak content outside it. A resize repaints the union of the old and new
+  window rectangles rather than the full screen. The terminal updates one text
+  row at a time and the pointer saves and restores the rectangle under it.
 * **Measured on this build (QEMU 8.2.2 TCG, 1024x768x32):** with the
   terminal, Files, System, Sections and Editor open, a full repaint is
   **23.1 ms (7.59 M pixels)**; a 180x60 dirty
@@ -431,9 +486,12 @@ On QEMU 8.2.2, with the framebuffer captured through the monitor
 
 1. The desktop renders at 1024x768x32 with the taskbar, three windows, the
    pointer, the disk indicator and the clock.
-2. `make test` reports `SELFTEST: PASS 97/97`, including the framebuffer
+2.    `make test` reports `SELFTEST: PASS 97/97`, including the framebuffer
    write/read, taskbar hit test, Files listing, editor load, launcher entry
-   count, launcher tile click and on-screen keyboard checks.
+   count, launcher tile click, on-screen keyboard, window-manager geometry
+   (edges, minimum size, screen clamp, title buttons, snap tiles, settings
+   parser) and a synthetic Settings > Touchscreen click that flips the input
+   layer and restores it (`settings touch toggle ok`).
    `make test-storage` boots a fresh disk twice and checks `/a/.../i/file.txt` and
    an `app remove` across the reboot. `make test-restore` writes a snapshot that
    passes CRC/shape validation but cannot be applied (a file followed by a child
@@ -475,8 +533,11 @@ tests use QEMU's `-kernel` path.
 
 ## Limitations
 
-* Windows can be moved and maximised, not resized; there is no clipboard and
-  no terminal scrollback beyond the fixed grid.
+* Windows resize from every edge and corner but their contents do not reflow:
+  below the per-app minimum some long labels are clipped. There is no
+  clipboard service and no terminal scrollback beyond the fixed grid.
+* Snapping offers halves and the full work area; there are no virtual
+  desktops, tiling layouts or per-monitor placement.
 * The desktop is cooperative: it runs in the kernel's main loop, so a long
   shell command blocks painting until it returns.
 * Touch is single-point; the protocol has no contact id.

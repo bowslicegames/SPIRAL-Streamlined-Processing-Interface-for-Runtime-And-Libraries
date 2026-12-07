@@ -256,6 +256,7 @@ typedef enum {
     IN_F6,
     IN_F7,
     IN_F8,
+    IN_F9,
     IN_F12,
 } in_event_type;
 
@@ -303,6 +304,8 @@ bool input_poll_pointer(in_pointer *out);
 void input_pointer_state(in_pointer *out);
 void input_pointer_center(void);
 void input_touch_reset(void);
+bool input_touch_enabled(void);
+void input_set_touch_enabled(bool on);
 const char *input_pointer_source(void);
 uint64_t input_kbd_irqs(void);
 uint64_t input_mouse_irqs(void);

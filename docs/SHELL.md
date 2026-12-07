@@ -132,7 +132,7 @@ conch:/ ls /bin/hel*
 | `platform` | firmware, CPU, memory, ACPI, PCI, storage and display details |
 | `app` | `list`, `info NAME`, `install FILE`, `import`, `run NAME`, `remove NAME` |
 | `softboot` | `list` sections, restart one, or `rolling` restart all of them |
-| `desktop` | desktop `status`, `open`/`close` windows, `files`, `edit`, `toast`, `kbd`, `tap`, `perf`, `reset` |
+| `desktop` | desktop `status`, `open`/`close` windows, `files`, `edit`, `toast`, `kbd`, `touch`, `snap`, `settings`, `tap`, `perf`, `reset` |
 | `clear` | clear the screen |
 | `version` | version and build stamp |
 | `exit` | leave the shell (prints how to stop the machine) |
@@ -150,14 +150,20 @@ re-reads the last ATA snapshot (unsaved RAM changes are discarded) and
 rescans `/apps`; restarting `network` re-probes the NIC and starts DHCP again.
 
 `desktop status` reports the framebuffer, the window list and its state, the
-pointer source and the keyboard/mouse/touch counters. `desktop open
-term|files|editor|system|sections|network|browser` and `desktop close ...`
-manage windows;
+pointer source, the touch/snap switches and the keyboard/mouse/touch
+counters. `desktop open
+term|files|editor|system|sections|network|browser|settings` and `desktop
+close ...` manage windows;
 `desktop files PATH` opens Files at a directory; `desktop edit PATH` opens a
 file in the editor; `desktop toast TEXT` shows a toast; `desktop kbd` toggles
-the on-screen keyboard; `desktop tap X Y` injects a click; `desktop perf`
-times full repaints, a 180x60 dirty rectangle and 1000 idle presents; and
-`desktop reset` rebuilds the window manager. See [DESKTOP.md](DESKTOP.md).
+the on-screen keyboard; `desktop touch on|off|toggle` mutes or resumes the
+COM2 digitizer; `desktop snap on|off|toggle` controls edge snapping;
+`desktop settings` opens the Settings window; `desktop tap X Y` injects a
+click; `desktop perf` times full repaints, a 180x60 dirty rectangle and 1000
+idle presents; and `desktop reset` rebuilds the window manager. `touch` and
+`snap` write the same `/home/user/.config/desktop.conf` as the Settings
+window, so the choice survives a desktop restart and (with a disk-backed
+snapshot) a reboot. See [DESKTOP.md](DESKTOP.md).
 
 ## Storage and packages
 

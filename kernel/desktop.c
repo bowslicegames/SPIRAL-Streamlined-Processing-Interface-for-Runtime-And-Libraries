@@ -14,8 +14,8 @@
  *      from the output path, so the screen keeps updating while output is
  *      produced.
  *
- * Windows: terminal, files, editor, system monitor, sections, network and
- * browser.  The launcher (taskbar APPS button) is the same registry the `app`
+ * Windows: terminal, files, editor, system monitor, sections, network,
+ * browser and settings.  The launcher (taskbar APPS button) is the same registry the `app`
  * command uses, so a package installed from the shell appears in the grid
  * immediately.  Network and Browser add their own fixed buffers for address
  * fields, socket rows, the page text and link table.
@@ -43,6 +43,10 @@
 #define DIRTY_MAX  12
 #define CUR_W      16
 #define CUR_H      20
+#define RESIZE_BAND 8          /* edge/corner grab band, in pixels */
+#define TITLE_BTN   20         /* title button hit box */
+#define GRIP        14         /* bottom-right resize grip */
+#define SETTINGS_PATH "/home/user/.config/desktop.conf"
 
 /* palette */
 #define C_WALL_TOP 0x070c15
@@ -66,7 +70,8 @@
 #define C_BTNH     0x2a3c54
 #define C_TOAST    0x1b2a3d
 
-enum { W_TERM = 0, W_FILES, W_EDITOR, W_SYS, W_SECTIONS, W_NET, W_BROWSER, W_COUNT };
+enum { W_TERM = 0, W_FILES, W_EDITOR, W_SYS, W_SECTIONS, W_NET, W_BROWSER,
+       W_SETTINGS, W_COUNT };
 
 typedef struct { int x, y, w, h; } rect_t;
 
@@ -111,6 +116,7 @@ static bool      osk_open;
 static bool      osk_shift;
 static uint64_t  frame_count, pixel_count;
 static int       drag_win = -1, drag_dx, drag_dy;
+static rect_t    drag_origin;   /* rect before a title drag, for a snap */
 static int       resize_win = -1, resize_edges;
 static int       resize_start_x, resize_start_y;
 static rect_t    resize_base;
@@ -121,6 +127,10 @@ static int       want_x, want_y;
 static int       cursor_x, cursor_y;
 static bool      cursor_on;
 static uint8_t   cursor_bg[CUR_W * CUR_H * 4];
+static bool      snap_enabled = true;
+static bool      settings_persist = true;   /* off while the self-test clicks */
+static int       settings_saved = -1;       /* -1 none yet, 0 failed, 1 saved */
+static int       hover_win = -1, hover_part;
 static uint64_t  last_clock, last_sys, last_blink, net_seen_ms;
 static char      clock_text[16] = "00:00";
 static char      date_text[16] = "0000-00-00";
@@ -133,8 +143,11 @@ static char      launcher_query[28];
 static int       launcher_sel;
 
 /* taskbar geometry, rebuilt by panel_layout() */
-static rect_t    apps_btn, kbd_btn, clock_rect, disk_rect;
+static rect_t    apps_btn, kbd_btn, set_btn, clock_rect, disk_rect;
 static rect_t    win_btn[W_COUNT];
+
+/* settings window rows */
+static rect_t    set_touch_btn, set_osk_btn, set_snap_btn, set_reset_btn;
 
 /* files app */
 static char      files_path[256] = "/home/user";
@@ -165,11 +178,15 @@ static rect_t    sys_reboot_btn, sys_power_btn;
 
 static void toast(const char *msg);
 static void open_window(int idx);
+static void panel_layout(void);
 static void dirty_win(const window_t *w);
 static void launcher_build(void);
 static bool ui_hit(rect_t r, int x, int y);
 static void net_button(rect_t r, const char *label, uint32_t color);
 static void net_field_draw(rect_t r, const char *text, bool active);
+static void layout(void);
+static void reset_window_layout(void);
+static void settings_save(void);
 
 /* on-screen keyboard geometry (drawn last, above every window) */
 typedef struct { int x, y, w, h; char ch; const char *label; int code; } osk_key_t;
@@ -206,6 +223,85 @@ static void dirty_win(const window_t *w) {
     dirty_add(w->x - 2, w->y - 2, w->w + 12, w->h + 14);
 }
 
+/* Bring a window to the top of the stacking order, adding it if needed. */
+static void raise_window(int idx) {
+    if (idx < 0 || idx >= W_COUNT) return;
+    for (int i = 0; i < zcount; i++) {
+        if (zorder[i] == idx) {
+            memmove(zorder + i, zorder + i + 1,
+                    (size_t)(zcount - i - 1) * sizeof zorder[0]);
+            zcount--;
+            break;
+        }
+    }
+    if (zcount < W_COUNT) zorder[zcount++] = idx;
+}
+
+/* -------------------------------------------------------------- settings */
+
+/* One "key<TAB>0|1" line.  Kept pure so the self-test can prove the parser
+ * without touching /home. */
+static bool settings_parse_line(const char *line, bool *touch, bool *snap, bool *osk) {
+    bool *dst = NULL;
+    const char *p = NULL;
+    if (!strncmp(line, "touch\t", 6)) { p = line + 6; dst = touch; }
+    else if (!strncmp(line, "snap\t", 5)) { p = line + 5; dst = snap; }
+    else if (!strncmp(line, "osk\t", 4)) { p = line + 4; dst = osk; }
+    else return false;
+    if (*p != '0' && *p != '1') return false;
+    *dst = *p == '1';
+    return true;
+}
+
+static void settings_save(void) {
+    if (!settings_persist) return;
+    settings_saved = false;
+    if (fs_mkdir_p("/home/user/.config") < 0 && !fs_lookup("/home/user/.config"))
+        return;
+    fs_node *f = fs_lookup(SETTINGS_PATH);
+    if (!f && fs_create(SETTINGS_PATH, &f) < 0) return;
+    if (!f) return;
+    fs_truncate(f);
+    char buf[96];
+    ksnprintf(buf, sizeof buf, "touch\t%d\nsnap\t%d\nosk\t%d\n",
+              input_touch_enabled() ? 1 : 0, snap_enabled ? 1 : 0, osk_open ? 1 : 0);
+    ssize_t n = fs_write(f, 0, buf, strlen(buf));
+    settings_saved = n == (ssize_t)strlen(buf) ? 1 : 0;
+}
+
+/* Loaded once, when the desktop section first starts.  A missing file keeps
+ * the defaults (touch on, snapping on, keyboard hidden). */
+static void settings_load(void) {
+    bool touch = true, snap = true, osk = false;
+    fs_node *f = fs_lookup(SETTINGS_PATH);
+    if (f && f->type == FS_FILE && f->size) {
+        char buf[256];
+        size_t want = f->size < sizeof buf - 1 ? f->size : sizeof buf - 1;
+        ssize_t n = fs_read(f, 0, buf, want);
+        if (n > 0) {
+            buf[n] = 0;
+            char *line = buf;
+            while (line && *line) {
+                char *nl = strchr(line, '\n');
+                if (nl) *nl = 0;
+                settings_parse_line(line, &touch, &snap, &osk);
+                if (!nl) break;
+                line = nl + 1;
+            }
+        }
+    }
+    snap_enabled = snap;
+    osk_open = osk;
+    input_set_touch_enabled(touch);
+}
+
+static void set_osk(bool on) {
+    if (osk_open == on) return;
+    osk_open = on;
+    settings_save();
+    dirty_full();
+}
+
 /* --------------------------------------------------------------- drawing */
 
 static int imin(int a, int b) { return a < b ? a : b; }
@@ -218,17 +314,119 @@ static int imax(int a, int b) { return a > b ? a : b; }
 #define EDGE_TOP    4
 #define EDGE_BOTTOM 8
 
-/* Which border of `w` is under the pointer?  A 5 px band, including the
- * outside pixel, is the hit area, and corners report two edges at once. */
+/* Which border of `w` is under the pointer?  An 8 px band inside the frame
+ * (plus the 2 px outside) is the hit area, and corners report two edges. */
 static int win_edge_at(const window_t *w, int x, int y) {
     if (x < w->x - 2 || x > w->x + w->w + 2 || y < w->y - 2 || y > w->y + w->h + 2)
         return 0;
     int e = 0;
-    if (x <= w->x + 5) e |= EDGE_LEFT;
-    else if (x >= w->x + w->w - 6) e |= EDGE_RIGHT;
-    if (y <= w->y + 5) e |= EDGE_TOP;
-    else if (y >= w->y + w->h - 6) e |= EDGE_BOTTOM;
+    if (x <= w->x + RESIZE_BAND) e |= EDGE_LEFT;
+    else if (x >= w->x + w->w - RESIZE_BAND - 1) e |= EDGE_RIGHT;
+    if (y <= w->y + RESIZE_BAND) e |= EDGE_TOP;
+    else if (y >= w->y + w->h - RESIZE_BAND - 1) e |= EDGE_BOTTOM;
     return e;
+}
+
+/* Title bar buttons, left to right: minimise, maximise, close.  The same
+ * rectangles drive drawing, hover and hit testing, so they cannot drift. */
+static void title_button_rects(const window_t *w, rect_t out[3]) {
+    int y = w->y + (TITLE_H - TITLE_BTN) / 2;
+    int x = w->x + w->w - 8 - TITLE_BTN;
+    out[0] = (rect_t){ x - 48, y, TITLE_BTN, TITLE_BTN };
+    out[1] = (rect_t){ x - 24, y, TITLE_BTN, TITLE_BTN };
+    out[2] = (rect_t){ x, y, TITLE_BTN, TITLE_BTN };
+}
+
+/* 1 minimise, 2 maximise, 3 close, 0 elsewhere. */
+static int title_button_at(const window_t *w, int x, int y) {
+    rect_t b[3];
+    title_button_rects(w, b);
+    for (int i = 0; i < 3; i++) if (ui_hit(b[i], x, y)) return i + 1;
+    return 0;
+}
+
+static bool grip_hit(const window_t *w, int x, int y) {
+    return x >= w->x + w->w - GRIP - 6 && y >= w->y + w->h - GRIP - 6 &&
+           x < w->x + w->w && y < w->y + w->h;
+}
+
+/* Tile targets: 1 left half, 2 right half, 3 whole work area. */
+static void snap_rect(int which, int min_w, rect_t *out) {
+    int x = 8, y = 8, w = sw - 16, h = sh - PANEL_H - 16;
+    if (which == 1 || which == 2) {
+        w = sw / 2 - 12;
+        if (w < min_w) w = min_w;
+        if (w > sw - 16) w = sw - 16;
+        x = which == 1 ? 8 : sw - 8 - w;
+    }
+    if (h < 80) h = 80;
+    out->x = x; out->y = y; out->w = w; out->h = h;
+}
+
+/* Apply a tile target and remember the pre-tile rectangle.  Without this a
+ * full-screen snap would mark the window maximised with rx/ry/rw/rh still
+ * zero, and the next drag would restore it to full size instead of back to
+ * the size it had before it was snapped. */
+static void apply_snap(window_t *w, int target, const rect_t *from) {
+    rect_t r;
+    snap_rect(target, w->min_w, &r);
+    /* The window has already followed the pointer to the drop point, so a
+     * title drag passes the rectangle captured before the drag started. */
+    if (from) {
+        w->rx = from->x; w->ry = from->y; w->rw = from->w; w->rh = from->h;
+    } else {
+        w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
+    }
+    w->x = r.x; w->y = r.y; w->w = r.w; w->h = r.h;
+    w->maximized = target == 3;
+}
+
+/* Undo a maximised (or full-screen-snapped) window, either back at its
+ * stored position or under the pointer that is about to drag it.  The
+ * proportion of the title bar under the pointer is preserved so the window
+ * does not jump when the drag starts. */
+static void restore_from_maximized(window_t *w, bool under_pointer, int px, int py) {
+    if (!w->maximized) return;
+    int rw = w->rw > 0 ? w->rw : w->w;
+    int rh = w->rh > 0 ? w->rh : w->h;
+    if (rw > sw) rw = sw;
+    if (rh > sh - PANEL_H - 4) rh = sh - PANEL_H - 4;
+    int x = w->rx, y = w->ry;
+    if (under_pointer) {
+        int ow = w->w > 0 ? w->w : 1;
+        int oh = w->h > 0 ? w->h : 1;
+        int relx = (int)((long)(px - w->x) * rw / ow);
+        int rely = (int)((long)(py - w->y) * rh / oh);
+        if (relx < 0) relx = 0;
+        if (relx > rw - 80) relx = rw > 80 ? rw - 80 : 0;
+        if (rely < 0) rely = 0;
+        if (rely > TITLE_H - 6) rely = TITLE_H - 6;
+        x = px - relx;
+        y = py - rely;
+    }
+    if (x > sw - rw) x = sw - rw;
+    if (x < 0) x = 0;
+    if (y > sh - PANEL_H - rh) y = sh - PANEL_H - rh;
+    if (y < 4) y = 4;
+    w->x = x; w->y = y; w->w = rw; w->h = rh;
+    w->maximized = false;
+}
+
+/* A resize that starts on a maximised border picks the restored window's
+ * nearest edge instead of always snapping to the bottom-right corner. */
+static int nearest_edge(const window_t *w, int x, int y, int orig) {
+    int e = 0;
+    if (orig & (EDGE_LEFT | EDGE_RIGHT)) {
+        int dl = x - w->x; if (dl < 0) dl = -dl;
+        int dr = w->x + w->w - x; if (dr < 0) dr = -dr;
+        e |= dl <= dr ? EDGE_LEFT : EDGE_RIGHT;
+    }
+    if (orig & (EDGE_TOP | EDGE_BOTTOM)) {
+        int dt = y - w->y; if (dt < 0) dt = -dt;
+        int db = w->y + w->h - y; if (db < 0) db = -db;
+        e |= dt <= db ? EDGE_TOP : EDGE_BOTTOM;
+    }
+    return e ? e : (EDGE_RIGHT | EDGE_BOTTOM);
 }
 
 /* Pure geometry so the self-test can prove every edge and corner rule. */
@@ -267,8 +465,20 @@ static void resize_calc(int edges, int dx, int dy, int minw, int minh,
     out->x = x; out->y = y; out->w = w; out->h = h;
 }
 
+/* One mapping for hover and for an active resize, so the arrow keeps
+ * matching the edge being dragged as the window grows under the pointer. */
+static int edge_cursor_kind(int e) {
+    if (!e) return 0;
+    if ((e & (EDGE_LEFT | EDGE_RIGHT)) && (e & (EDGE_TOP | EDGE_BOTTOM)))
+        return (((e & EDGE_LEFT) && (e & EDGE_TOP)) ||
+                ((e & EDGE_RIGHT) && (e & EDGE_BOTTOM))) ? 3 : 4;
+    if (e & (EDGE_LEFT | EDGE_RIGHT)) return 1;
+    return 2;
+}
+
 static void resize_apply(int px, int py) {
     if (resize_win < 0) return;
+    cursor_kind = edge_cursor_kind(resize_edges);
     window_t *w = &wins[resize_win];
     rect_t r;
     int minw = w->min_w > 0 ? w->min_w : 260;
@@ -280,8 +490,7 @@ static void resize_apply(int px, int py) {
     w->x = r.x; w->y = r.y; w->w = r.w; w->h = r.h;
     w->maximized = false;
     dirty_win(w);
-    dirty_full();
-    desktop_present();
+    desktop_present();   /* repaint just the old + new window rectangles */
 }
 
 bool desktop_resize_selftest(void) {
@@ -308,8 +517,94 @@ bool desktop_resize_selftest(void) {
      * shrink the window by exactly the part that left the screen. */
     resize_calc(EDGE_LEFT, -150, 0, 200, 120, &base, &o);
     ok = ok && o.x == 0 && o.w == 500;
+    /* Growing past the right and bottom work-area edges is clamped. */
+    resize_calc(EDGE_RIGHT, 1000, 0, 200, 120, &base, &o);
+    ok = ok && o.w == sw - base.x;
+    resize_calc(EDGE_BOTTOM, 0, 1000, 200, 120, &base, &o);
+    ok = ok && o.h == sh - PANEL_H - base.y;
+    /* A tiny work area wins over the per-window minimum. */
+    sw = 320;
+    sh = 240;
+    base = (rect_t){ 10, 10, 300, 220 };
+    resize_calc(EDGE_RIGHT | EDGE_BOTTOM, -500, -500, 340, 260, &base, &o);
+    ok = ok && o.w == 310 && o.h == sh - PANEL_H - 10 && o.x == 10 && o.y == 10;
+    sw = 1280;
+    sh = 800;
+
+    /* Title buttons and the grip are hit-tested from one shared geometry. */
+    window_t probe = { .id = "probe", .title = "Probe", .x = 100, .y = 100,
+                       .w = 400, .h = 300, .open = true };
+    rect_t tb[3];
+    title_button_rects(&probe, tb);
+    ok = ok && title_button_at(&probe, tb[0].x + 2, tb[0].y + 2) == 1;
+    ok = ok && title_button_at(&probe, tb[1].x + 2, tb[1].y + 2) == 2;
+    ok = ok && title_button_at(&probe, tb[2].x + 2, tb[2].y + 2) == 3;
+    ok = ok && title_button_at(&probe, 150, 150) == 0;
+    ok = ok && grip_hit(&probe, 495, 395) && !grip_hit(&probe, 300, 300);
+    ok = ok && edge_cursor_kind(0) == 0 && edge_cursor_kind(EDGE_RIGHT) == 1 &&
+         edge_cursor_kind(EDGE_TOP) == 2 &&
+         edge_cursor_kind(EDGE_RIGHT | EDGE_BOTTOM) == 3 &&
+         edge_cursor_kind(EDGE_LEFT | EDGE_BOTTOM) == 4;
+
+    /* Snap tiles leave an 8 px gap and use the whole work area. */
+    rect_t sr;
+    snap_rect(1, 300, &sr);
+    ok = ok && sr.x == 8 && sr.w == sw / 2 - 12;
+    snap_rect(2, 300, &sr);
+    ok = ok && sr.x == sw / 2 + 4 && sr.w == sw / 2 - 12;
+    snap_rect(3, 300, &sr);
+    ok = ok && sr.x == 8 && sr.w == sw - 16 && sr.h == sh - PANEL_H - 16;
+
+    /* A full snap keeps the pre-snap rectangle for the next drag. */
+    window_t snapw = { .x = 4, .y = 4, .w = 420, .h = 310,
+                       .min_w = 260, .min_h = 160 };
+    rect_t origin = { 100, 90, 420, 310 };
+    apply_snap(&snapw, 3, &origin);
+    ok = ok && snapw.maximized && snapw.rx == 100 && snapw.ry == 90 &&
+         snapw.rw == 420 && snapw.rh == 310 && snapw.x == 8 && snapw.w == sw - 16;
+
+    /* The right cluster keeps KBD and SET on a 640 px frame, and eight open
+     * windows must not push a pill under it (the extra one gets no pill). */
+    bool save_open[W_COUNT];
+    for (int i = 0; i < W_COUNT; i++) { save_open[i] = wins[i].open; wins[i].open = true; }
+    sw = 640; sh = 480;
+    panel_layout();
+    int shown = 0;
+    bool pills_inside = true;
+    for (int i = 0; i < W_COUNT; i++) {
+        if (win_btn[i].w <= 0) continue;
+        shown++;
+        if (win_btn[i].x < apps_btn.x + apps_btn.w ||
+            win_btn[i].x + win_btn[i].w > kbd_btn.x)
+            pills_inside = false;
+    }
+    ok = ok && kbd_btn.x >= apps_btn.x + apps_btn.w &&
+         set_btn.x >= kbd_btn.x + kbd_btn.w &&
+         clock_rect.x >= set_btn.x + set_btn.w &&
+         clock_rect.x + clock_rect.w <= sw &&
+         pills_inside && shown > 0 && shown < W_COUNT;
+    for (int i = 0; i < W_COUNT; i++) wins[i].open = save_open[i];
+    sw = 1280; sh = 800;
+    panel_layout();
+
+    /* The settings file parser accepts only the known keys and values. */
+    bool touch = true, snap = true, osk = false;
+    ok = ok && settings_parse_line("touch\t0", &touch, &snap, &osk) && !touch;
+    ok = ok && settings_parse_line("snap\t0", &touch, &snap, &osk) && !snap;
+    ok = ok && settings_parse_line("osk\t1", &touch, &snap, &osk) && osk;
+    ok = ok && !settings_parse_line("unknown\t1", &touch, &snap, &osk);
+    ok = ok && !settings_parse_line("touch\t2", &touch, &snap, &osk);
+
+    /* The manual touchscreen switch round-trips through the input layer. */
+    bool had_touch = input_touch_enabled();
+    input_set_touch_enabled(false);
+    ok = ok && !input_touch_enabled();
+    input_set_touch_enabled(had_touch);
+    ok = ok && input_touch_enabled() == had_touch;
+
     sw = save_w;
     sh = save_h;
+    panel_layout();   /* the 640 px probe must not leave its buttons behind */
     return ok;
 }
 
@@ -1208,13 +1503,7 @@ static bool editor_open(const char *path) {
     wins[W_EDITOR].minimized = false;
     wins[W_EDITOR].scroll = 0;
     focus = W_EDITOR;
-    for (int i = 0; i < zcount; i++)
-        if (zorder[i] == W_EDITOR) {
-            memmove(zorder + i, zorder + i + 1, (size_t)(zcount - i - 1) * sizeof zorder[0]);
-            zcount--;
-            break;
-        }
-    zorder[zcount++] = W_EDITOR;
+    raise_window(W_EDITOR);
     dirty_full();
     desktop_present();
     return true;
@@ -1531,6 +1820,108 @@ static void sections_click(window_t *w, int x, int y) {
     }
 }
 
+/* -------------------------------------------------------------- settings */
+
+static void settings_pill(rect_t r, const char *label, bool on) {
+    fill_round(r.x, r.y, r.w, r.h, 13, on ? 0x1b4a36 : 0x232d3b);
+    gfx_round_frame(r.x, r.y, r.w, r.h, on ? 0x2f7a55 : 0x38475a);
+    fill_round(r.x + 7, r.y + 9, 8, 8, 4, on ? C_OK : 0x5b6a7d);
+    gfx_text(r.x + 21, r.y + 9, label, on ? 0xd7ffe6 : C_DIM, 1);
+}
+
+static void settings_row(int left, int right, int y, const char *label,
+                         const char *detail, const char *value, bool on,
+                         rect_t *btn) {
+    int width = right - left;
+    gfx_fill(left, y, width, 46, 0x0e1724);
+    gfx_hline(left, y + 46, width, 0x1c2737);
+    gfx_text(left + 10, y + 8, label, C_TEXT, 1);
+    text_fit(left + 10, y + 24, detail, C_MUTED, width - 126);
+    *btn = (rect_t){ right - 88, y + 10, 78, 26 };
+    settings_pill(*btn, value, on);
+}
+
+static void draw_settings(window_t *w) {
+    int cx = w->x + 1, cy = w->y + TITLE_H;
+    int cw = w->w - 2, ch = w->h - TITLE_H - 1;
+    gfx_fill(cx, cy, cw, ch, C_CARD);
+    int left = cx + 16, right = cx + cw - 16;
+    int width = right - left;
+    int y = cy + 10;
+
+    gfx_text(left, y, "INPUT", C_ACCENT, 1);
+    y += 16;
+    settings_row(left, right, y, "Touchscreen",
+                 "COM2 panel: tap, drag and long-press",
+                 input_touch_enabled() ? "On" : "Off", input_touch_enabled(),
+                 &set_touch_btn);
+    y += 50;
+    settings_row(left, right, y, "On-screen keyboard",
+                 "same as F1 or the KBD taskbar button",
+                 osk_open ? "Shown" : "Hidden", osk_open, &set_osk_btn);
+    y += 54;
+
+    gfx_text(left, y, "WINDOW MANAGER", C_ACCENT2, 1);
+    y += 16;
+    settings_row(left, right, y, "Snap to screen edges",
+                 "drag a title to an edge to tile",
+                 snap_enabled ? "On" : "Off", snap_enabled, &set_snap_btn);
+    y += 50;
+
+    gfx_fill(left, y, width, 46, 0x0e1724);
+    gfx_hline(left, y + 46, width, 0x1c2737);
+    gfx_text(left + 10, y + 8, "Window layout", C_TEXT, 1);
+    text_fit(left + 10, y + 24, "restore opening positions",
+             C_MUTED, width - 126);
+    set_reset_btn = (rect_t){ right - 96, y + 10, 88, 26 };
+    fill_round(set_reset_btn.x, set_reset_btn.y, set_reset_btn.w, set_reset_btn.h, 6, C_BTN);
+    gfx_round_frame(set_reset_btn.x, set_reset_btn.y, set_reset_btn.w, set_reset_btn.h, 0x2b3f57);
+    gfx_text(set_reset_btn.x + 26, set_reset_btn.y + 9, "Reset", C_TEXT, 1);
+    y += 54;
+
+    char line[128];
+    ksnprintf(line, sizeof line, "touch reports %lu   pointer %s",
+              (unsigned long)input_touch_events(), input_pointer_source());
+    text_fit(left, y, line, C_DIM, width);
+    y += 14;
+    const char *status = settings_saved > 0 ? "saved to /home/user/.config/desktop.conf"
+                       : settings_saved == 0 ? "not saved: /home is not writable"
+                                            : "settings file /home/user/.config/desktop.conf";
+    text_fit(left, y, status, C_MUTED, width);
+    y += 14;
+    text_fit(left, y, "Tap a pill to change it; changes apply immediately.",
+             C_MUTED, width);
+}
+
+static void settings_click(window_t *w, int x, int y) {
+    if (ui_hit(set_touch_btn, x, y)) {
+        bool on = !input_touch_enabled();
+        input_set_touch_enabled(on);
+        settings_save();
+        toast(on ? "Touchscreen input on" : "Touchscreen input off");
+        dirty_win(w);
+        return;
+    }
+    if (ui_hit(set_osk_btn, x, y)) {
+        set_osk(!osk_open);
+        toast(osk_open ? "On-screen keyboard shown" : "On-screen keyboard hidden");
+        dirty_win(w);
+        return;
+    }
+    if (ui_hit(set_snap_btn, x, y)) {
+        snap_enabled = !snap_enabled;
+        settings_save();
+        toast(snap_enabled ? "Edge snapping on" : "Edge snapping off");
+        dirty_win(w);
+        return;
+    }
+    if (ui_hit(set_reset_btn, x, y)) {
+        reset_window_layout();
+        toast("Window layout reset");
+        return;
+    }
+}
+
 /* ----------------------------------------------------------- network window */
 
 static int  net_field;                 /* 0 none, 1 ip, 2 gateway, 3 host, 4 port */
@@ -1667,9 +2058,11 @@ static void draw_net(window_t *w) {
     y += 30;
 
     gfx_text(left, y, "FIREWALL", C_ACCENT2, 1); y += 13;
-    net_fw_in_btn = (rect_t){ left, y, 158, 22 };
-    net_fw_icmp_btn = (rect_t){ left + 166, y, 148, 22 };
-    net_fw_out_btn = (rect_t){ left + 322, y, 158, 22 };
+    int fwg = 8;
+    int fww = (cw - 28 - fwg * 2) / 3;
+    net_fw_in_btn = (rect_t){ left, y, fww, 22 };
+    net_fw_icmp_btn = (rect_t){ left + fww + fwg, y, fww, 22 };
+    net_fw_out_btn = (rect_t){ left + (fww + fwg) * 2, y, fww, 22 };
     bool in_blocked = !fw_default(FW_DIR_IN);
     bool icmp_blocked = fw_icmp_blocked();
     bool out_blocked = !fw_default(FW_DIR_OUT);
@@ -1783,7 +2176,6 @@ static void net_do_ping(void) {
 
 static void net_click(window_t *w, int x, int y) {
     (void)w;
-    const net_info_t *n = net_info();
     if (ui_hit(net_ip_field, x, y)) { net_field = 1; return; }
     if (ui_hit(net_gw_field, x, y)) { net_field = 2; return; }
     if (ui_hit(net_dns_field, x, y)) { net_field = 5; return; }
@@ -2251,7 +2643,7 @@ typedef struct {
     int app;
 } launch_item_t;
 
-#define LI_MAX (7 + APPS_MAX)
+#define LI_MAX (8 + APPS_MAX)
 static launch_item_t li[LI_MAX];
 static int li_count;
 static int launcher_scroll;
@@ -2286,6 +2678,7 @@ static void launcher_build(void) {
         { "Sections", "soft reboot", W_SECTIONS, 0xe06c9c, 'R' },
         { "Network", "address + servers", W_NET, 0x62c9f5, 'N' },
         { "Browser", "web pages", W_BROWSER, 0x7ed0a8, 'W' },
+        { "Settings", "input + windows", W_SETTINGS, 0x9ab0c6, 'G' },
     };
     for (size_t i = 0; i < ARRAY_LEN(builtin) && li_count < (int)ARRAY_LEN(li); i++) {
         if (!contains_ci(builtin[i].name, launcher_query)) continue;
@@ -2493,22 +2886,54 @@ static bool launcher_click(int x, int y) {
 static void panel_layout(void) {
     int py = sh - PANEL_H;
     apps_btn = (rect_t){ 10, py + 6, 78, 28 };
-    int bx = 96;
-    bool have_kbd = sw >= 900;
-    int reserve = have_kbd ? 276 : 218;
-    int avail = sw - bx - reserve;
-    int bw = avail / W_COUNT - 6;
-    if (bw < 40) bw = 40;
-    if (bw > 126) bw = 126;
-    for (int i = 0; i < W_COUNT; i++)
-        win_btn[i] = (rect_t){ bx + i * (bw + 6), py + 6, bw, 28 };
+
+    /* Right cluster, from the clock inward.  SET and KBD are reserved before
+     * any window pill: a touch-only machine has no other way to open the
+     * keyboard or turn the panel off.  The layout is guaranteed down to about
+     * 410 px; below that it cannot fit all of its controls. */
     int right = sw - 10;
     clock_rect = (rect_t){ right - 96, py + 4, 96, 32 };
     right -= 104;
     disk_rect = (rect_t){ right - 104, py + 6, 104, 28 };
     right -= 112;
-    kbd_btn = have_kbd ? (rect_t){ right - 44, py + 6, 44, 28 }
-                       : (rect_t){ 0, 0, 0, 0 };
+    set_btn = (rect_t){ right - 44, py + 6, 44, 28 };
+    right -= 52;
+    kbd_btn = (rect_t){ right - 44, py + 6, 44, 28 };
+    right -= 52;
+
+    /* One pill per *open* window.  Closed windows used to reserve a slot and
+     * leave a gap, which pushed the pills under the right cluster as soon as
+     * more than a few were open. */
+    int open_idx[W_COUNT], n = 0;
+    for (int i = 0; i < W_COUNT; i++) {
+        win_btn[i] = (rect_t){ 0, 0, 0, 0 };
+        if (wins[i].open) open_idx[n++] = i;
+    }
+    int bx = 96;
+    int avail = right - bx;
+    if (avail < 0) avail = 0;
+    if (avail < 60) n = 0;   /* narrower than one pill: let the launcher do it */
+    int gap = 6;
+    int bw = n ? avail / n - gap : 0;
+    if (bw > 126) bw = 126;
+    if (bw < 36) { gap = 2; bw = n ? avail / n - gap : 0; }
+    if (bw < 28) bw = 28;
+    int fit = n;
+    if (n > 0) {
+        int room = (avail + gap) / (bw + gap);
+        if (room < 1) room = 1;
+        if (fit > room) fit = room;
+    }
+    for (int k = 0; k < fit; k++) {
+        int idx = open_idx[k];
+        if (k == fit - 1 && fit < n) {
+            bool focus_visible = false;
+            for (int j = 0; j < fit - 1; j++) if (open_idx[j] == focus) focus_visible = true;
+            if (!focus_visible && focus >= 0 && focus < W_COUNT && wins[focus].open)
+                idx = focus;
+        }
+        win_btn[idx] = (rect_t){ bx + k * (bw + gap), py + 6, bw, 28 };
+    }
 }
 
 static void draw_panel(void) {
@@ -2527,27 +2952,41 @@ static void draw_panel(void) {
     gfx_text(apps_btn.x + 28, apps_btn.y + 10, "APPS", C_TEXT, 1);
 
     for (int i = 0; i < W_COUNT; i++) {
-        if (!wins[i].open) continue;
+        /* A window can be open without a pill when space ran out; its rect is
+         * zero, and drawing it anyway would put an icon at the screen corner. */
+        if (!wins[i].open || win_btn[i].w <= 0) continue;
         rect_t *r = &win_btn[i];
         bool act = focus == i && !wins[i].minimized;
         gfx_fill(r->x, r->y, r->w, r->h, act ? 0x223a56 : (wins[i].minimized ? 0x0d1520 : C_BTN));
         gfx_round_frame(r->x, r->y, r->w, r->h, act ? C_ACCENT : 0x2b3f57);
-        int icon_w = r->w >= 86 ? 18 : 0;
-        if (icon_w)
-            draw_square_icon(r->x + 6, r->y + 8, 12, act ? C_ACCENT : 0x4d637d,
-                             wins[i].title[0] >= 'a' ? (char)(wins[i].title[0] - 32) : wins[i].title[0]);
-        char label[16];
-        int maxc = (r->w - 8 - icon_w) / 8;
-        if (maxc > (int)sizeof label - 1) maxc = (int)sizeof label - 1;
-        int n = 0;
-        for (const char *p = wins[i].title; *p && n < maxc; p++) label[n++] = *p;
-        label[n] = 0;
-        gfx_text(r->x + 6 + icon_w, r->y + 10, label, act ? 0xffffff : C_DIM, 1);
+        if (r->w >= 54) {
+            int icon_w = r->w >= 86 ? 18 : 0;
+            if (icon_w)
+                draw_square_icon(r->x + 6, r->y + 8, 12, act ? C_ACCENT : 0x4d637d,
+                                 wins[i].title[0] >= 'a' ? (char)(wins[i].title[0] - 32) : wins[i].title[0]);
+            char label[16];
+            int maxc = (r->w - 8 - icon_w) / 8;
+            if (maxc > (int)sizeof label - 1) maxc = (int)sizeof label - 1;
+            int n = 0;
+            for (const char *p = wins[i].title; *p && n < maxc; p++) label[n++] = *p;
+            label[n] = 0;
+            gfx_text(r->x + 6 + icon_w, r->y + 10, label, act ? 0xffffff : C_DIM, 1);
+        } else {
+            /* Narrow screens get icon-only pills rather than two clipped
+             * letters; the title bar and launcher still name the app. */
+            fill_round(r->x + (r->w - 12) / 2, r->y + 8, 12, 12, 3,
+                       act ? C_ACCENT : 0x4d637d);
+        }
     }
 
     gfx_fill(kbd_btn.x, kbd_btn.y, kbd_btn.w, kbd_btn.h, osk_open ? 0x24425e : C_BTN);
     gfx_round_frame(kbd_btn.x, kbd_btn.y, kbd_btn.w, kbd_btn.h, 0x2b3f57);
-    gfx_text(kbd_btn.x + 8, kbd_btn.y + 10, "KBD", C_DIM, 1);
+    gfx_text(kbd_btn.x + 10, kbd_btn.y + 10, "KBD", osk_open ? C_TEXT : C_DIM, 1);
+
+    gfx_fill(set_btn.x, set_btn.y, set_btn.w, set_btn.h,
+             (wins[W_SETTINGS].open && focus == W_SETTINGS) ? 0x24425e : C_BTN);
+    gfx_round_frame(set_btn.x, set_btn.y, set_btn.w, set_btn.h, 0x2b3f57);
+    gfx_text(set_btn.x + 10, set_btn.y + 10, "SET", C_DIM, 1);
 
     gfx_fill(disk_rect.x, disk_rect.y, disk_rect.w, disk_rect.h, C_BTN);
     gfx_round_frame(disk_rect.x, disk_rect.y, disk_rect.w, disk_rect.h, 0x2b3f57);
@@ -2577,6 +3016,17 @@ static void draw_window(window_t *w) {
     bool focused = (focus == (int)(w - wins));
     gfx_fill(w->x + 8, w->y + 10, w->w, w->h, 0x04070c);
     gfx_fill(w->x + 4, w->y + 5, w->w, w->h, 0x060a11);
+
+    /* Clip every window to its own frame.  A resize can shorten a window
+     * below its text's natural width; without this the overflow would be
+     * painted over the wallpaper or an adjacent window. */
+    int cx0 = w->x > paint_x0 ? w->x : paint_x0;
+    int cy0 = w->y > paint_y0 ? w->y : paint_y0;
+    int cx1 = w->x + w->w < paint_x1 ? w->x + w->w : paint_x1;
+    int cy1 = w->y + w->h < paint_y1 ? w->y + w->h : paint_y1;
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    gfx_set_clip(cx0, cy0, cx1, cy1);
+
     fill_round(w->x, w->y, w->w, w->h, 9, focused ? C_BORDER_F : C_BORDER);
     fill_round(w->x + 1, w->y + 1, w->w - 2, w->h - 2, 8, C_CARD);
 
@@ -2587,15 +3037,25 @@ static void draw_window(window_t *w) {
     draw_square_icon(w->x + 10, w->y + 8, 14, icon_color(w->id), w->title[0]);
     gfx_text(w->x + 32, w->y + 11, w->title, focused ? 0xffffff : C_DIM, 1);
 
-    int bx = w->x + w->w - 24;
-    int by = w->y + 14;
+    rect_t tb[3];
+    title_button_rects(w, tb);
     for (int i = 0; i < 3; i++) {
-        int cx = bx - i * 22;
-        uint32_t c = i == 0 ? C_ERR : i == 1 ? C_OK : C_WARN;
-        fill_round(cx - 4, by - 4, 13, 13, 4, focused ? c : 0x3b4656);
-        if (i == 0) draw_x_glyph(cx, by - 1, 0x2a0b0d);
-        else if (i == 1) { gfx_frame(cx, by - 1, 6, 6, 0x092012); }
-        else gfx_hline(cx, by + 3, 6, 0x2a1d04);
+        bool hot = hover_win == (int)(w - wins) && hover_part == i + 1;
+        uint32_t c = i == 2 ? C_ERR : i == 1 ? C_OK : C_WARN;
+        if (hot) fill_round(tb[i].x, tb[i].y, TITLE_BTN, TITLE_BTN, 5, 0x24384f);
+        int dx = tb[i].x + 2, dy = tb[i].y + 2;
+        fill_round(dx, dy, 16, 16, 5, focused ? c : 0x3b4656);
+        uint32_t gl = 0x101820;
+        if (i == 0) {
+            gfx_fill(dx + 4, dy + 7, 8, 2, gl);
+        } else if (i == 1) {
+            gfx_frame(dx + 4, dy + 4, 8, 8, gl);
+        } else {
+            for (int k = 0; k < 8; k++) {
+                gfx_put(dx + 4 + k, dy + 4 + k, gl);
+                gfx_put(dx + 11 - k, dy + 4 + k, gl);
+            }
+        }
     }
     gfx_hline(w->x + 1, w->y + TITLE_H, w->w - 2, 0x1c2737);
 
@@ -2607,8 +3067,22 @@ static void draw_window(window_t *w) {
     case W_SYS: draw_sys(w); break;
     case W_SECTIONS: draw_sections(w); break;
     case W_NET: draw_net(w); break;
-    default: draw_browser(w); break;
+    case W_BROWSER: draw_browser(w); break;
+    case W_SETTINGS: draw_settings(w); break;
+    default: break;
     }
+
+    /* The grip is always visible, brighter while the pointer is on it, so a
+     * resizable window can be recognised without trying the border. */
+    int gx = w->x + w->w - GRIP - 2, gy = w->y + w->h - GRIP - 2;
+    bool grip_hot = hover_win == i && hover_part == 4;
+    uint32_t gc = grip_hot ? C_ACCENT : (focused ? 0x4a6683 : 0x2f3d4f);
+    for (int k = 0; k < 3; k++) {
+        int x0 = gx + GRIP - 1;
+        int y0 = gy + GRIP - 3 - k * 4;
+        for (int n = 0; n < 3 + k * 2; n++) gfx_put(x0 - n, y0 - n, gc);
+    }
+    gfx_set_clip(paint_x0, paint_y0, paint_x1, paint_y1);
 }
 
 static void open_window(int idx) {
@@ -2620,13 +3094,7 @@ static void open_window(int idx) {
     wins[idx].open = true;
     wins[idx].minimized = false;
     focus = idx;
-    for (int i = 0; i < zcount; i++)
-        if (zorder[i] == idx) {
-            memmove(zorder + i, zorder + i + 1, (size_t)(zcount - i - 1) * sizeof zorder[0]);
-            zcount--;
-            break;
-        }
-    zorder[zcount++] = idx;
+    raise_window(idx);
     if (idx == W_FILES) files_rebuild();
     if (idx == W_NET) net_fields_reset();
     if (idx == W_BROWSER) { browser_ensure(); br_field_active = false; }
@@ -2765,14 +3233,13 @@ static void paint_rect(int x, int y, int w, int h) {
     if (osk_open) draw_osk();
     draw_toast();
     if (snap_preview) {
-        int px = 8, py = 8, pw, ph = sh - PANEL_H - 16;
-        if (snap_preview == 1) pw = sw / 2 - 12;
-        else if (snap_preview == 2) { px = sw / 2 + 4; pw = sw / 2 - 12; }
-        else pw = sw - 16;
-        gfx_frame(px, py, pw, ph, C_ACCENT);
-        gfx_frame(px + 1, py + 1, pw - 2, ph - 2, 0x2c5a7a);
-        for (int yy = py + 6; yy < py + ph - 6; yy += 8)
-            gfx_hline(px + 6, yy, pw - 12, 0x24425e);
+        rect_t sr;
+        int minw = (drag_win >= 0 && drag_win < W_COUNT) ? wins[drag_win].min_w : 0;
+        snap_rect(snap_preview, minw, &sr);
+        gfx_frame(sr.x, sr.y, sr.w, sr.h, C_ACCENT);
+        gfx_frame(sr.x + 1, sr.y + 1, sr.w - 2, sr.h - 2, 0x2c5a7a);
+        for (int yy = sr.y + 6; yy < sr.y + sr.h - 6; yy += 8)
+            gfx_hline(sr.x + 6, yy, sr.w - 12, 0x24425e);
     }
     gfx_clear_clip();
 }
@@ -2809,6 +3276,40 @@ static window_t *win_at(int x, int y) {
     return NULL;
 }
 
+/* The on-screen keyboard is drawn above every window, so the hover test must
+ * not highlight a title button hidden behind it.  This only checks the panel
+ * rectangle; osk_hit() would press a key. */
+static bool osk_contains(int x, int y) {
+    if (!osk_open) return false;
+    osk_key_t keys[64];
+    int bx, by, bw, bh;
+    osk_layout(keys, &bx, &by, &bw, &bh);
+    return x >= bx && y >= by && x < bx + bw && y < by + bh;
+}
+
+static void hover_dirty(const window_t *w) {
+    if (!w || !w->open) return;
+    dirty_add(w->x, w->y, w->w, TITLE_H + 2);
+    dirty_add(w->x + w->w - GRIP - 10, w->y + w->h - GRIP - 10, GRIP + 12, GRIP + 12);
+}
+
+static void update_hover(int x, int y) {
+    int nw = -1, np = 0;
+    if (!launcher_open && !osk_contains(x, y) && y < sh - PANEL_H) {
+        window_t *w = win_at(x, y);
+        if (w) {
+            nw = (int)(w - wins);
+            np = title_button_at(w, x, y);
+            if (!np && grip_hit(w, x, y)) np = 4;
+        }
+    }
+    if (nw == hover_win && np == hover_part) return;
+    if (hover_win >= 0) hover_dirty(&wins[hover_win]);
+    hover_win = nw;
+    hover_part = np;
+    if (hover_win >= 0) hover_dirty(&wins[hover_win]);
+}
+
 static void panel_click(int x, int y) {
     panel_layout();
     if (x >= apps_btn.x && x < apps_btn.x + apps_btn.w &&
@@ -2823,8 +3324,12 @@ static void panel_click(int x, int y) {
     }
     if (x >= kbd_btn.x && x < kbd_btn.x + kbd_btn.w &&
         y >= kbd_btn.y && y < kbd_btn.y + kbd_btn.h) {
-        osk_open = !osk_open;
-        dirty_full();
+        set_osk(!osk_open);
+        return;
+    }
+    if (x >= set_btn.x && x < set_btn.x + set_btn.w &&
+        y >= set_btn.y && y < set_btn.y + set_btn.h) {
+        open_window(W_SETTINGS);
         return;
     }
     if (x >= disk_rect.x && x < disk_rect.x + disk_rect.w) {
@@ -2855,26 +3360,29 @@ static void pointer_press(int x, int y) {
     int idx = (int)(w - wins);
     if (focus != idx) {
         focus = idx;
-        for (int i = 0; i < zcount; i++)
-            if (zorder[i] == idx) {
-                memmove(zorder + i, zorder + i + 1, (size_t)(zcount - i - 1) * sizeof zorder[0]);
-                zcount--;
-                break;
-            }
-        zorder[zcount++] = idx;
+        raise_window(idx);
         dirty_full();
     }
-    int edge = win_edge_at(w, x, y);
+    /* Buttons win over the border: the 8 px edge band overlaps the top and
+     * right pixels of the title buttons, and resizing there would be wrong. */
+    int tb = title_button_at(w, x, y);
+    if (tb == 3) { close_window(idx); return; }
+    if (tb == 2) { toggle_maximize(idx); return; }
+    if (tb == 1) { minimize_window(idx); return; }
+
+    /* The whole painted grip is a resize target, not only the 8 px border
+     * under its last diagonal. */
+    int edge = grip_hit(w, x, y) ? (EDGE_RIGHT | EDGE_BOTTOM) : win_edge_at(w, x, y);
     if (edge) {
         if (w->maximized) {
-            w->x = w->rx; w->y = w->ry; w->w = w->rw; w->h = w->rh;
-            w->maximized = false;
-            edge = win_edge_at(w, x, y);
-            if (!edge) edge = EDGE_RIGHT | EDGE_BOTTOM;
+            int orig = edge;
+            restore_from_maximized(w, false, x, y);
+            edge = nearest_edge(w, x, y, orig);
             dirty_full();
         }
         resize_win = idx;
         resize_edges = edge;
+        cursor_kind = edge_cursor_kind(edge);
         resize_base = (rect_t){ w->x, w->y, w->w, w->h };
         resize_start_x = x;
         resize_start_y = y;
@@ -2882,11 +3390,6 @@ static void pointer_press(int x, int y) {
         return;
     }
     if (y < w->y + TITLE_H) {
-        if (x >= w->x + w->w - 86 && x < w->x + w->w - 6) {
-            if (x >= w->x + w->w - 26) { close_window(idx); return; }
-            if (x >= w->x + w->w - 48) { toggle_maximize(idx); return; }
-            if (x >= w->x + w->w - 70) { minimize_window(idx); return; }
-        }
         uint64_t now = arch_ticks_ms();
         if (last_title_win == idx && now - last_title_ms < 350) {
             toggle_maximize(idx);
@@ -2895,6 +3398,15 @@ static void pointer_press(int x, int y) {
         }
         last_title_win = idx;
         last_title_ms = now;
+        if (w->maximized) {
+            /* Dragging a maximised title restores the window under the
+             * pointer first, instead of teleporting it afterwards. */
+            restore_from_maximized(w, true, x, y);
+            dirty_full();
+        }
+        /* Captured before the window follows the pointer: this is the rect
+         * a snap has to restore to later. */
+        drag_origin = (rect_t){ w->x, w->y, w->w, w->h };
         drag_win = idx;
         drag_dx = x - w->x;
         drag_dy = y - w->y;
@@ -2910,6 +3422,7 @@ static void pointer_press(int x, int y) {
     case W_SECTIONS: sections_click(w, x, y); break;
     case W_NET: net_click(w, x, y); break;
     case W_BROWSER: ui_browser_click(w, x, y); break;
+    case W_SETTINGS: settings_click(w, x, y); break;
     default: break;
     }
 }
@@ -2923,15 +3436,7 @@ static void pointer_release(void) {
     if (drag_win >= 0) {
         window_t *w = &wins[drag_win];
         if (snap_preview) {
-            w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
-            if (snap_preview == 1) {
-                w->x = 8; w->y = 8; w->w = sw / 2 - 12; w->h = sh - PANEL_H - 16;
-            } else if (snap_preview == 2) {
-                w->x = sw / 2 + 4; w->y = 8; w->w = sw / 2 - 12; w->h = sh - PANEL_H - 16;
-            } else {
-                w->x = 8; w->y = 8; w->w = sw - 16; w->h = sh - PANEL_H - 16;
-            }
-            w->maximized = snap_preview == 3;
+            apply_snap(w, snap_preview, &drag_origin);
             snap_preview = 0;
         }
         drag_win = -1;
@@ -2944,6 +3449,13 @@ static void handle_pointer(const in_pointer *ev) {
     int old_x = cursor_x, old_y = cursor_y;
     want_x = ev->x;
     want_y = ev->y;
+
+    /* A muted touch panel mid-gesture sends no release.  Finish the drag
+     * rather than leaving the window glued to the next pointer position. */
+    if (!(ev->buttons & POINTER_LEFT) && (drag_win >= 0 || resize_win >= 0)) {
+        if (resize_win >= 0) { resize_win = -1; dirty_full(); }
+        if (drag_win >= 0) pointer_release();
+    }
 
     if (resize_win >= 0 && (ev->buttons & POINTER_LEFT)) {
         resize_apply(ev->x, ev->y);
@@ -2965,9 +3477,11 @@ static void handle_pointer(const in_pointer *ev) {
             dirty_win(w);
         }
         int want_snap = 0;
-        if (ev->y <= 5) want_snap = 3;
-        else if (ev->x <= 5) want_snap = 1;
-        else if (ev->x >= sw - 5) want_snap = 2;
+        if (snap_enabled) {
+            if (ev->y <= 6) want_snap = 3;
+            else if (ev->x <= 10) want_snap = 1;
+            else if (ev->x >= sw - 11) want_snap = 2;
+        }
         if (want_snap != snap_preview) {
             snap_preview = want_snap;
             dirty_full();
@@ -3001,14 +3515,14 @@ static void handle_pointer(const in_pointer *ev) {
         else pointer_release();
     } else if (!(ev->buttons & POINTER_LEFT) && drag_win < 0 && resize_win < 0) {
         window_t *hover = win_at(ev->x, ev->y);
-        int e = hover ? win_edge_at(hover, ev->x, ev->y) : 0;
-        if ((e & (EDGE_LEFT | EDGE_RIGHT)) && (e & (EDGE_TOP | EDGE_BOTTOM)))
-            cursor_kind = (((e & EDGE_LEFT) && (e & EDGE_TOP)) ||
-                           ((e & EDGE_RIGHT) && (e & EDGE_BOTTOM))) ? 3 : 4;
-        else if (e & (EDGE_LEFT | EDGE_RIGHT)) cursor_kind = 1;
-        else if (e & (EDGE_TOP | EDGE_BOTTOM)) cursor_kind = 2;
-        else cursor_kind = 0;
+        int e = !hover ? 0 : grip_hit(hover, ev->x, ev->y)
+                                 ? (EDGE_RIGHT | EDGE_BOTTOM)
+                                 : win_edge_at(hover, ev->x, ev->y);
+        cursor_kind = edge_cursor_kind(e);
     }
+    if (!(ev->buttons & (POINTER_LEFT | POINTER_RIGHT | POINTER_MIDDLE)) &&
+        drag_win < 0 && resize_win < 0)
+        update_hover(ev->x, ev->y);
     dirty_add(old_x - 2, old_y - 2, CUR_W + 4, CUR_H + 4);
     dirty_add(ev->x - 2, ev->y - 2, CUR_W + 4, CUR_H + 4);
 }
@@ -3019,8 +3533,7 @@ static void handle_key(const in_event *ev) {
     if (launcher_open) { launcher_key(ev); return; }
     switch (ev->type) {
     case IN_F1:
-        osk_open = !osk_open;
-        dirty_full();
+        set_osk(!osk_open);
         return;
     case IN_F2: open_window(W_TERM); return;
     case IN_F3: open_window(W_SECTIONS); return;
@@ -3032,8 +3545,9 @@ static void handle_key(const in_event *ev) {
     case IN_F6: open_window(W_EDITOR); return;
     case IN_F7: open_window(W_NET); return;
     case IN_F8: open_window(W_BROWSER); return;
+    case IN_F9: open_window(W_SETTINGS); return;
     case IN_ESC:
-        if (osk_open) { osk_open = false; dirty_full(); }
+        if (osk_open) { set_osk(false); }
         else if (launcher_open) { launcher_open = false; dirty_full(); }
         return;
     default:
@@ -3116,19 +3630,45 @@ static void layout(void) {
     int bw = imin(820, sw - 100), bh = imin(600, work_h - 20);
     wins[W_BROWSER] = (window_t){ "browser", "Browser", (sw - bw) / 2, (sh - PANEL_H - bh) / 2,
                                   bw, bh, 0, 0, 0, 0, false, false, 0, false , 0, 0};
+    int stw = imin(600, sw - 80), sth = imin(380, work_h - 20);
+    wins[W_SETTINGS] = (window_t){ "settings", "Settings", (sw - stw) / 2,
+                                   (sh - PANEL_H - sth) / 2, stw, sth, 0, 0, 0, 0,
+                                   false, false, 0, false, 0, 0};
     wins[W_TERM].min_w = 380; wins[W_TERM].min_h = 220;
     wins[W_FILES].min_w = 380; wins[W_FILES].min_h = 240;
     wins[W_EDITOR].min_w = 420; wins[W_EDITOR].min_h = 280;
-    wins[W_SYS].min_w = 380; wins[W_SYS].min_h = 220;
-    wins[W_SECTIONS].min_w = 400; wins[W_SECTIONS].min_h = 260;
-    wins[W_NET].min_w = 460; wins[W_NET].min_h = 320;
+    wins[W_SYS].min_w = 380; wins[W_SYS].min_h = 280;
+    wins[W_SECTIONS].min_w = 400; wins[W_SECTIONS].min_h = 300;
+    wins[W_NET].min_w = 520; wins[W_NET].min_h = 320;
     wins[W_BROWSER].min_w = 480; wins[W_BROWSER].min_h = 300;
+    wins[W_SETTINGS].min_w = 460; wins[W_SETTINGS].min_h = 360;
+    /* A tiny framebuffer wins over a per-window minimum; otherwise the window
+     * could never be made smaller than the screen. */
+    for (int i = 0; i < W_COUNT; i++) {
+        if (wins[i].min_w > sw) wins[i].min_w = sw;
+        if (wins[i].min_h > sh - PANEL_H - 8) wins[i].min_h = sh - PANEL_H - 8;
+    }
     zcount = 0;
     for (int i = 0; i < W_COUNT; i++) if (wins[i].open) zorder[zcount++] = i;
     focus = W_TERM;
     panel_layout();
     files_rebuild();
     dirty_full();
+}
+
+/* Settings > Window layout: reopen the same windows at their default
+ * positions without changing which apps are open. */
+static void reset_window_layout(void) {
+    bool open[W_COUNT];
+    for (int i = 0; i < W_COUNT; i++) open[i] = wins[i].open;
+    layout();
+    for (int i = 0; i < W_COUNT; i++) wins[i].open = open[i];
+    zcount = 0;
+    for (int i = 0; i < W_COUNT; i++) if (wins[i].open) zorder[zcount++] = i;
+    focus = -1;
+    for (int i = 0; i < W_COUNT; i++) if (wins[i].open) focus = i;
+    dirty_full();
+    desktop_present();
 }
 
 void desktop_sections_changed(void) {
@@ -3162,10 +3702,19 @@ void desktop_restart(void) {
     if (!gfx_ready()) { ready = false; return; }
     bool first = !ready;
     ready = true;
-    if (first) layout();
-    else { panel_layout(); files_rebuild(); }
+    if (first) {
+        layout();
+        settings_load();
+    } else {
+        panel_layout();
+        files_rebuild();
+    }
     if (!term_ready) term_reset_grid();
     drag_win = -1;
+    resize_win = -1;
+    snap_preview = 0;
+    hover_win = -1;
+    hover_part = 0;
     cursor_on = false;
     in_pointer ps;
     input_pointer_state(&ps);
@@ -3256,7 +3805,7 @@ void desktop_loop(void) {
     }
     term_text("Spiral OS " SPIRAL_VERSION " desktop\n");
     term_text("Click APPS for the launcher.  F2 terminal, F5 files, F6 editor,\n");
-    term_text("F3 sections, F4 system, F1 on-screen keyboard.\n");
+    term_text("F3 sections, F4 system, F1 on-screen keyboard, F9 settings.\n");
     term_text("Files under /home/user are saved to disk automatically.\n\n");
     term_prompt();
     dirty_full();
@@ -3286,8 +3835,10 @@ void desktop_status(stream_t *out) {
                   launcher_open ? "open" : "closed", li_count, launcher_sel,
                   launcher_scroll, launcher_visible, files_path, files_count,
                   editor_path[0] ? editor_path : "empty");
-    stream_printf(out, "  keyboard %s, pointer %s\n", osk_open ? "shown" : "hidden",
-                  input_pointer_source());
+    stream_printf(out, "  keyboard %s, touch input %s, snap %s, pointer %s\n",
+                  osk_open ? "shown" : "hidden",
+                  input_touch_enabled() ? "on" : "off",
+                  snap_enabled ? "on" : "off", input_pointer_source());
     stream_printf(out, "  events: kbd %lu irqs, mouse %lu irqs, touch %lu reports\n",
                   (unsigned long)input_kbd_irqs(), (unsigned long)input_mouse_irqs(),
                   (unsigned long)input_touch_events());
@@ -3303,10 +3854,41 @@ int desktop_command(int argc, char **argv, stream_t *out) {
         return 0;
     }
     if (!strcmp(sub, "kbd")) {
-        osk_open = !osk_open;
-        dirty_full();
+        set_osk(!osk_open);
         desktop_present();
         stream_printf(out, "desktop: on-screen keyboard %s\n", osk_open ? "shown" : "hidden");
+        return 0;
+    }
+    if (!strcmp(sub, "touch")) {
+        const char *arg = argc > 2 ? argv[2] : "toggle";
+        bool on;
+        if (!strcmp(arg, "on")) on = true;
+        else if (!strcmp(arg, "off")) on = false;
+        else if (!strcmp(arg, "toggle")) on = !input_touch_enabled();
+        else { stream_printf(out, "usage: desktop touch on|off|toggle\n"); return 2; }
+        input_set_touch_enabled(on);
+        settings_save();
+        dirty_full();
+        desktop_present();
+        stream_printf(out, "desktop: touchscreen input %s\n", on ? "on" : "off");
+        return 0;
+    }
+    if (!strcmp(sub, "snap")) {
+        const char *arg = argc > 2 ? argv[2] : "toggle";
+        if (!strcmp(arg, "on")) snap_enabled = true;
+        else if (!strcmp(arg, "off")) snap_enabled = false;
+        else if (!strcmp(arg, "toggle")) snap_enabled = !snap_enabled;
+        else { stream_printf(out, "usage: desktop snap on|off|toggle\n"); return 2; }
+        settings_save();
+        dirty_full();
+        desktop_present();
+        stream_printf(out, "desktop: edge snapping %s\n", snap_enabled ? "on" : "off");
+        return 0;
+    }
+    if (!strcmp(sub, "settings")) {
+        open_window(W_SETTINGS);
+        desktop_present();
+        stream_printf(out, "desktop: settings window open\n");
         return 0;
     }
     if (!strcmp(sub, "launcher") || !strcmp(sub, "apps")) {
@@ -3323,7 +3905,7 @@ int desktop_command(int argc, char **argv, stream_t *out) {
     }
     if (!strcmp(sub, "open") || !strcmp(sub, "close")) {
         if (argc < 3) {
-            stream_printf(out, "usage: desktop open|close term|files|editor|system|sections\n");
+            stream_printf(out, "usage: desktop open|close term|files|editor|system|sections|network|browser|settings\n");
             return 2;
         }
         int idx = -1;
@@ -3332,6 +3914,9 @@ int desktop_command(int argc, char **argv, stream_t *out) {
         if (!strcmp(argv[2], "editor")) idx = W_EDITOR;
         if (!strcmp(argv[2], "system")) idx = W_SYS;
         if (!strcmp(argv[2], "sections")) idx = W_SECTIONS;
+        if (!strcmp(argv[2], "network")) idx = W_NET;
+        if (!strcmp(argv[2], "browser")) idx = W_BROWSER;
+        if (!strcmp(argv[2], "settings")) idx = W_SETTINGS;
         if (idx < 0) { stream_printf(out, "desktop: no such window\n"); return 2; }
         if (!strcmp(sub, "open")) open_window(idx);
         else close_window(idx);
@@ -3405,6 +3990,8 @@ int desktop_command(int argc, char **argv, stream_t *out) {
     return 2;
 }
 
+/* Runs from the boot self-test before the desktop is handed to the user; it
+ * opens probe windows, so it restores focus, the OSK and the touch switch. */
 int desktop_selftest(stream_t *out) {
     int fails = 0;
     const gfx_info_t *gi = gfx_info();
@@ -3475,6 +4062,7 @@ int desktop_selftest(stream_t *out) {
     if (!tile_ok) fails++;
     launcher_open = false;
 
+    bool save_osk = osk_open;
     osk_open = true;
     osk_key_t keys[64];
     int kx, ky, kw, kh;
@@ -3488,7 +4076,49 @@ int desktop_selftest(stream_t *out) {
         stream_printf(out, "  on-screen keyboard 'q'       %s\n", got ? "ok" : "FAIL");
         if (!got) fails++;
     }
-    osk_open = false;
+    osk_open = save_osk;
+    dirty_full();
+
+    /* Settings > Touchscreen: click the pill through the real pointer path
+     * and check both the input layer and the second click that puts the
+     * machine back the way the user had it. */
+    bool save_persist = settings_persist;
+    settings_persist = false;
+    int save_focus = focus;
+    wins[W_SETTINGS].open = true;
+    wins[W_SETTINGS].minimized = false;
+    focus = W_SETTINGS;
+    zcount = 0;
+    for (int i = 0; i < W_COUNT; i++) if (wins[i].open) zorder[zcount++] = i;
+    dirty_full();
+    desktop_present();
+    bool touch_before = input_touch_enabled();
+    in_pointer ce;
+    memset(&ce, 0, sizeof ce);
+    ce.x = (int16_t)(set_touch_btn.x + set_touch_btn.w / 2);
+    ce.y = (int16_t)(set_touch_btn.y + set_touch_btn.h / 2);
+    ce.buttons = POINTER_LEFT; ce.changed = POINTER_LEFT;
+    handle_pointer(&ce);
+    ce.buttons = 0;
+    handle_pointer(&ce);
+    bool toggled = input_touch_enabled() == !touch_before;
+    ce.buttons = POINTER_LEFT; ce.changed = POINTER_LEFT;
+    handle_pointer(&ce);
+    ce.buttons = 0;
+    handle_pointer(&ce);
+    toggled = toggled && input_touch_enabled() == touch_before;
+    stream_printf(out, "  settings touch toggle        %s\n", toggled ? "ok" : "FAIL");
+    if (!toggled) fails++;
+    wins[W_SETTINGS].open = false;
+    settings_persist = save_persist;
+    focus = save_focus;
+    zcount = 0;
+    for (int i = 0; i < W_COUNT; i++) if (wins[i].open) zorder[zcount++] = i;
+    if (focus < 0 || focus >= W_COUNT || !wins[focus].open) {
+        focus = -1;
+        for (int i = 0; i < W_COUNT; i++) if (wins[i].open) focus = i;
+    }
+    if (focus >= 0) raise_window(focus);
     dirty_full();
     return fails;
 }

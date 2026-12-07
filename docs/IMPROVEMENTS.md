@@ -108,12 +108,17 @@ already in the baseline.
     keyboards and mice behind xHCI on machines without a working 8042
     (`kernel/xhci.c`).
 20. **Touch — done.** Absolute pointer reports are consumed as touch/tap/long
-    press events (`kernel/input.c`).
+    press events (`kernel/input.c`), and the Settings window can mute or
+    resume the panel at runtime, with the choice persisted in
+    `/home/user/.config/desktop.conf`.
 21. **Framebuffer desktop — done.** A compositor with windows, terminal,
     editor, browser, files, settings and taskbar (`kernel/desktop.c`,
     `kernel/gfx.c`); measured repaint and dirty-rectangle costs are in
-    `docs/DESKTOP.md`. Windows resize from all eight edges/corners, snap to
-    half/whole screen, and clamp to the work area with per-window minimums.
+    `docs/DESKTOP.md`. Windows resize from all eight edges/corners with a
+    visible grip, snap to half/whole screen, clamp to the work area with
+    per-window minimums, clip their content to their own frame, and restore
+    under the pointer when a maximised window is dragged. A Settings window
+    holds the touch, keyboard, snapping and layout-reset switches.
     The Browser is a graphical HTML/CSS/layout engine with PNG/GIF/BMP/JPEG
     images, TLS 1.3/1.2 HTTPS and X.509 verification (`kernel/dom.c`,
     `css.c`, `layout.c`, `browser.c`, `tls.c`, `x509.c`, `image.c`); it has no

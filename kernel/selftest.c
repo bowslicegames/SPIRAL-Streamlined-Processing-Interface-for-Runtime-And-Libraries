@@ -209,8 +209,8 @@ int selftest_run(bool verbose) {
         check(f == 0, "image decoders", d);
         f = browser_selftest(d, sizeof d);
         check(f == 0, "browser: tabs, find, zoom, coding", d);
-        check(desktop_resize_selftest(), "window resize geometry",
-              "8 edges/corners, minimum size, screen clamp");
+        check(desktop_resize_selftest(), "window manager geometry",
+              "8 edges/corners, clamp, title buttons, snap, touch + settings parse");
     }
     {
         /* The baseline is the contract the image promises a machine; the
@@ -622,7 +622,7 @@ int selftest_run(bool verbose) {
     if (desktop_active()) {
         int dfails = desktop_selftest(stream_console());
         check(dfails == 0, "desktop: framebuffer and input",
-              "pixel write/read, panel hit test, on-screen keyboard");
+              "pixel write/read, panel hit, keyboard, settings touch");
     }
 
     check(heap_selfcheck() == 0, "heap consistent after suite", "no leaks in block list");

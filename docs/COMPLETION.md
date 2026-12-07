@@ -238,7 +238,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Hubs | NOT STARTED | Root ports only. |
 | USB mass storage | NOT STARTED | |
 | USB HID keyboard/mouse | TESTED | `usb hid` checks. |
-| Touchscreen | TESTED | serial digitizer path, absolute pointer. |
+| Touchscreen | TESTED | serial digitizer path, absolute pointer; manual on/off in Settings and `desktop touch`, persisted to `/home/user/.config/desktop.conf`. |
 | Game controllers | NOT STARTED | |
 | Hotplug and removal | NOT STARTED | Enumerated once at boot. |
 | Transfer error handling / endpoint management | IN PROGRESS | Event-ring re-arm; no reset/recovery policy. |
@@ -287,13 +287,13 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Hardware-accelerated graphics | NOT STARTED | Software rendering only. |
 | Double buffering / damage tracking | TESTED | `docs/DESKTOP.md` measurements. |
 | Focus / stacking / z-order | TESTED | desktop self-test. |
-| Dragging | TESTED | |
-| Resizing from all edges/corners | TESTED | geometry self-test, clamp/min-size. |
-| Min/max, maximise/restore, minimise | TESTED | taskbar restore tested. |
+| Dragging | TESTED | title drag; a maximised window restores under the pointer; edge-snap preview. |
+| Resizing from all edges/corners | TESTED | 8 px edges/corners with a visible grip, per-window clip and min-size/screen clamp; geometry self-test in `make test`. |
+| Min/max, maximise/restore, minimise | TESTED | taskbar restore tested; resizing a maximised window restores first. |
 | Full-screen / workspaces | IN PROGRESS | Snap to half/whole; no virtual desktops. |
-| Taskbar / launcher / notifications | TESTED (partial) | launcher and taskbar; notifications are toasts, not a service. |
+| Taskbar / launcher / notifications | TESTED (partial) | pills for open windows, focused kept when space is short; `KBD`/`SET` are reserved before the pills (640 px layout covered by the geometry test); notifications are toasts, not a service. |
 | Context menus / clipboard / drag-and-drop | IN PROGRESS | Editor copy/paste; no system clipboard service. |
-| File dialogs / settings / display config | TESTED (subset) | Files and Settings apps; no mode setting. |
+| File dialogs / settings / display config | TESTED (subset) | Settings window: touchscreen on/off, on-screen keyboard, snapping, layout reset, persisted; `desktop touch`; no display-mode setting. |
 | HiDPI / multi-monitor / accessibility | NOT STARTED | One framebuffer, 1× scaling. |
 | GOP / VESA framebuffer | TESTED | Multiboot framebuffer and Bochs VBE fallback. |
 | Intel / AMD / NVIDIA drivers | NOT STARTED | |

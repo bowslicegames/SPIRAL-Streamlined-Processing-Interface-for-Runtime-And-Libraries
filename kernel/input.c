@@ -100,7 +100,8 @@ void input_push_event(int type, char ch) {
 }
 
 /* Device input is polled from the timer IRQ only (see arch.c), so the COM1
- * and COM2 parsers have a single owner and their state needs no lock. */
+ * and COM2 parsers have a single owner.  The touch enable switch and reset
+ * are also called from the main loop, so they take q_lock. */
 bool input_caps_lock(void) { return caps_lock; }
 void input_toggle_caps(void) { caps_lock = !caps_lock; }
 bool input_num_lock(void) { return num_lock; }
@@ -400,13 +401,33 @@ static bool touch_moved;
 static int touch_start_x, touch_start_y;
 static uint64_t touch_start_ms;
 static bool touch_long_sent;
+/* The desktop's Settings window owns this switch.  It is a preference, not a
+ * probe result: a panel that is absent never produces reports either way, and
+ * a panel that works can still be muted by the user. */
+static volatile bool touch_enabled = true;
+
+bool input_touch_enabled(void) { return touch_enabled; }
+
+void input_set_touch_enabled(bool on) {
+    /* The timer IRQ owns the parser.  Take its lock so a report can never be
+     * parsed against a half-updated switch or a half-reset gesture. */
+    uint64_t flags = q_lock();
+    touch_enabled = on;
+    input_touch_reset();
+    q_unlock(flags);
+}
 
 void input_touch_reset(void) {
+    uint64_t flags = q_lock();
+    bool was_active = touch_active;
     touch_len = 0;
     touch_active = false;
     touch_moved = false;
     touch_long_sent = false;
-    ptr_buttons = 0;   /* a lost touch-up must not leave a button held */
+    /* Only a touch-owned press is dropped here: muting the panel must not
+     * clear a PS/2 mouse button the user is still holding. */
+    if (was_active) ptr_buttons = 0;
+    q_unlock(flags);
 }
 
 static void touch_emit(uint8_t buttons, uint8_t changed, bool tap, bool longpress) {
@@ -461,6 +482,16 @@ static void touch_report(int rx, int ry, int state, int pressure) {
 /* Long-press: held still for 700 ms produces one secondary click.  Runs from
  * the timer tick, so it works even if no further touch reports arrive. */
 void input_poll_touch(void) {
+    if (!touch_enabled) {
+        /* Keep the UART drained so enabling the panel later starts from a
+         * clean line instead of replaying reports that arrived while muted. */
+        for (int budget = 0; budget < 128 && serial2_rx_ready(); budget++) {
+            int ci = serial2_getc();
+            if (ci == '\n') touch_len = 0;
+        }
+        if (touch_active) input_touch_reset();
+        return;
+    }
     for (int budget = 0; budget < 128 && serial2_rx_ready(); budget++) {
         int ci = serial2_getc();
         if (ci < 0) break;
@@ -547,6 +578,7 @@ static void keyboard_byte(uint8_t sc) {
     if (code == 0x40) { input_push_event(IN_F6, 0); return; }
     if (code == 0x41) { input_push_event(IN_F7, 0); return; }
     if (code == 0x42) { input_push_event(IN_F8, 0); return; }
+    if (code == 0x43) { input_push_event(IN_F9, 0); return; }
     if (code == 0x58) { input_push_event(IN_F12, 0); return; }
     if (code == 0x1C) { input_push_event(IN_ENTER, '\n'); return; }
     if (code == 0x0E) { input_push_event(IN_BACKSPACE, 0); return; }

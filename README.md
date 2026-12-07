@@ -124,19 +124,23 @@ A longer transcript is in [docs/DEMO.txt](docs/DEMO.txt).
 When a linear framebuffer is available (a Multiboot one, or Bochs VBE on
 spiral-vm's display / QEMU's stdvga) the kernel hands the screen to a window
 manager: a 40 px
-bottom taskbar, seven overlapping windows (Terminal, Files, Editor, System,
-Sections, Network, Browser), an application launcher, movable/maximisable/
-minimisable windows, toasts and an on-screen keyboard. The terminal still mirrors every line to
-COM1. It runs at 1024x768x32, has no back buffer, paints only dirty
+bottom taskbar, eight overlapping windows (Terminal, Files, Editor, System,
+Sections, Network, Browser, Settings), an application launcher, movable,
+resizable, maximisable and minimisable windows, toasts and an on-screen
+keyboard. The terminal still mirrors every line to COM1. It runs at 1024x768x32, has no back buffer, paints only dirty
 rectangles, skips windows outside the damaged area, and updates terminal text
 one row at a time. A thousand idle presents produce zero frames.
 
 * **Windows.** Drag a title bar to move a window; double-click it to maximise
-  or restore. The title buttons minimise, maximise and close. Clicking any
-  window raises and focuses it, and the keyboard follows that focus (`F2`–`F8`
-  open Terminal, Sections, System, Files, Editor, Network and Browser).
+  or restore. Every window resizes from all eight edges and corners, with a
+  visible bottom-right grip and an 8 px grab band; a dragged maximised window
+  restores under the pointer, and drag-to-edge snaps to half or full screen.
+  The title buttons minimise, maximise and close, and hover highlights the one
+  under the pointer. Clicking any window raises and focuses it, and the
+  keyboard follows that focus (`F2`–`F9` open Terminal, Sections, System,
+  Files, Editor, Network, Browser and Settings).
 * **Launcher and apps.** `APPS` opens a searchable tile grid containing the
-  seven built-ins and every installed package (up to 32). The card shows 16
+  eight built-ins and every installed package (up to 32). The card shows 16
   tiles at 1024x768 and pages with the arrow keys; the footer shows the visible
   range. `RUN` means the package can be executed here, `INFO` means catalogued
   only; clicking a runnable tile runs it. See
@@ -230,7 +234,10 @@ one row at a time. A thousand idle presents produce zero frames.
   timer draining pending bytes so a mouse packet cannot block the keyboard.
   An absolute digitizer on COM2 speaks `T <x> <y> <state> [pressure]`; a tap
   clicks, a drag moves, a long press (>700 ms) emits a right click, and
-  `F1`/`Kbd` opens the on-screen QWERTY keyboard.
+  `F1`/`Kbd` opens the on-screen QWERTY keyboard. Settings (`SET` or `F9`)
+  switches the touch panel off and on manually, remembers the choice in
+  `/home/user/.config/desktop.conf`, and can also toggle snapping and reset
+  the window layout.
 * **Soft reboot.** Nine restartable sections — `console`, `fs`, `storage`,
   `network`, `input`, `graphics`, `shell`, `desktop`, `personas` — each have
   the same `start()` the boot used. `softboot <section>` restarts one while

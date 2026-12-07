@@ -424,6 +424,7 @@ int xhci_hid_translate(uint8_t usage, bool shift, bool ctrl, bool num,
     case 0x3F: return IN_F6;
     case 0x40: return IN_F7;
     case 0x41: return IN_F8;
+    case 0x42: return IN_F9;
     case 0x45: return IN_F12;
     default: return -1;
     }
