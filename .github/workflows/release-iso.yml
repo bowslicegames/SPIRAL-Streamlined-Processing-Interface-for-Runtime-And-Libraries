@@ -236,8 +236,21 @@ jobs:
           # --target when the tag already exists, and the branch below would then
           # upload this commit's ISO over the released one.
           if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF_TYPE" != "tag" ]; then
-            tagged="$(git ls-remote --tags origin "refs/tags/$tag^{}" 2>/dev/null | cut -f1 || true)"
-            [ -n "$tagged" ] || tagged="$(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null | cut -f1 || true)"
+            # An unreadable origin is not "no tag": the branches below decide
+            # whether publishing is safe, so fail closed instead of assuming.
+            tag_commit() {
+              local out
+              out="$(git ls-remote --tags origin "$1" 2>/dev/null)" || return 1
+              printf '%s\n' "$out" | cut -f1
+            }
+            tag_error() {
+              echo "::error::cannot read tags from origin; refusing to publish without knowing where $tag points"
+              exit 1
+            }
+            tagged="$(tag_commit "refs/tags/$tag^{}")" || tag_error
+            if [ -z "$tagged" ]; then
+              tagged="$(tag_commit "refs/tags/$tag")" || tag_error
+            fi
             if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
               if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
                 # A hand-run names one tag to publish, so a tag parked on a
@@ -250,7 +263,12 @@ jobs:
               # ISO that must not replace the published one.  Skipping is the
               # safe outcome, and failing here would redden every later commit
               # on main until the next version bump for no safety benefit.
-              echo "::notice::$tag is already published from $tagged; this run tested the ISO and left that release unchanged"
+              if gh release view "$tag" >/dev/null 2>&1; then
+                why="$tag is already published from $tagged; this run tested the ISO and left that release unchanged"
+              else
+                why="tag $tag points at $tagged and no release could be confirmed for it; this run tested the ISO and published nothing under that tag"
+              fi
+              echo "::notice::$why"
               {
                 echo "publish=false"
                 echo "release_commit=$tagged"

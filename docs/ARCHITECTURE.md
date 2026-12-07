@@ -51,10 +51,12 @@ Then either the self-test (`SPIRAL_SELFTEST`) or the `conch` prompt.
 ### Build target
 
 The kernel and user binaries are compiled with `-march=x86-64 -mtune=generic`,
-independent of the host CPU, and `scripts/test.sh` disassembles `kernel64.elf`
-and `/bin/hello` and fails on BMI/ABM/POPCNT/AVX instructions. This is part of
-the compatibility claim, not a tuning choice: a gcc that defaults to
-x86-64-v3 must not silently produce an image that raises #UD on a baseline
+independent of the host CPU, and `scripts/check-isa.sh` (run by `make test` and
+`make test-smp`) disassembles `kernel64.elf` and `/bin/hello` and rejects
+instructions outside it (BMI, ABM, POPCNT, MOVBE, AVX, ...). `rdrand` and
+`rdseed` are allowed because `arch.c` probes CPUID before using either. This
+is part of the compatibility claim, not a tuning choice: a gcc that defaults
+to x86-64-v3 must not silently produce an image that raises #UD on a baseline
 x86-64 CPU (which is exactly what a CI run with gcc 15 did before the pin).
 
 ## 2. Memory

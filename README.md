@@ -267,8 +267,9 @@ usable (for example a CI runner without nested virtualization), `make test` and
 that path, and `SPIRAL_MACHINE=spiral-vm` forces KVM.
 No cross-compiler is needed: stage 1 is built with `-m32`, the kernel with the
 host's `-m64`. The build pins `-march=x86-64 -mtune=generic` for the kernel and
-the user binaries, and `make test` rejects BMI/ABM/POPCNT/AVX instructions, so
-a newer host compiler cannot silently raise the CPU the image needs.
+the user binaries, and `make test`/`make test-smp` reject instructions outside
+that baseline (BMI, ABM, POPCNT, MOVBE, AVX, ...), so a newer host compiler
+cannot silently raise the CPU the image needs.
 
 ```sh
 make            # build build/spiral.elf
@@ -299,7 +300,9 @@ publishes it as `spiral v<version> iso`, creating its tag if needed; bump
 `SPIRAL_VERSION` before pushing so an existing release is never overwritten.
 A later push whose version is already released still builds and boot-tests
 the ISO, but skips the upload instead of replacing the release; only a
-hand-run workflow fails when its named tag points at another commit.
+hand-run workflow fails when its named tag points at another commit. The tag
+lookup fails the job if `origin` cannot be read, and a tag parked on another
+commit without a release is reported and skipped rather than guessed at.
 The pre-versioned rolling release is kept as `spiral v0.1.0 iso`. To boot a
 published image:
 
