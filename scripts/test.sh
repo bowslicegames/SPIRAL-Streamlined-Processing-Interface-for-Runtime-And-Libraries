@@ -41,6 +41,22 @@ if [ "$kernel_canaries" -lt 50 ] || [ "$user_canaries" -lt 1 ]; then
 fi
 echo "stack canaries: $kernel_canaries kernel call sites, $user_canaries in /bin/hello"
 
+# The OS targets the x86-64 baseline, not whatever CPU built it.  A gcc that
+# defaults to x86-64-v3 emitted BMI2 (shlx) and the kernel died with an invalid
+# opcode on a baseline QEMU CPU; the Makefile pins -march=x86-64, and this gate
+# refuses an image that still carries instructions the baseline lacks.
+echo "checking for non-baseline instructions..."
+disasm=$( { objdump -d "$BUILD_DIR/kernel64.elf";
+            objdump -d "$BUILD_DIR/root/bin/hello"; } 2>/dev/null )
+isa_bad=$(printf '%s\n' "$disasm" |
+          grep -oE '\\b(shlx|shrx|sarx|bzhi|pdep|pext|andn|mulx|rorx|blsi|blsr|blsmsk|tzcnt|lzcnt|popcnt|vzeroupper|vzeroall)\\b' |
+          sort -u | tr '\n' ' ')
+if [ -n "$isa_bad" ]; then
+    echo "FAIL: image uses instructions outside the x86-64 baseline: $isa_bad" >&2
+    exit 1
+fi
+echo "baseline x86-64 instructions only"
+
 # --check-kvm boots a two-instruction stub rather than only creating a VM:
 # an openable /dev/kvm is not enough, because a nested Intel VMX host can
 # accept the VM and then refuse the guest entry itself.

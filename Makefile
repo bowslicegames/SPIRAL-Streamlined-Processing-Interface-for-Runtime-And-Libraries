@@ -27,6 +27,7 @@ BUILD   := $(if $(APPS_TAR),build-fwcfg,build)
 # Stack canaries use a global guard because kernel mode has no TLS block;
 # stackprotect.c seeds it from the CPU generator after arch_init().
 CFLAGS  += -m64 -std=gnu11 -O2 -g \
+           -march=x86-64 -mtune=generic \
            -ffreestanding -fno-builtin -fno-pic -fno-pie \
            -fstack-protector-strong \
            -mstack-protector-guard=global \
@@ -43,7 +44,8 @@ CFLAGS += -DSPIRAL_FWCFG
 endif
 ASFLAGS := -m64 -g
 
-USER_CFLAGS := -m64 -O2 -g -ffreestanding -fno-builtin -nostdlib -static \
+USER_CFLAGS := -m64 -O2 -g -march=x86-64 -mtune=generic \
+               -ffreestanding -fno-builtin -nostdlib -static \
                -fno-pie -no-pie \
                -fstack-protector-strong \
                -mstack-protector-guard=global \
