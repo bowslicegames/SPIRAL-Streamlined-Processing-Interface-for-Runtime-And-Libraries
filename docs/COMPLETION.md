@@ -28,6 +28,24 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 ## Recorded evidence
 
+* `2026-12-07`, commit `30b1782`: all three branch checks are green. Run
+  `47794780638` (`smp`) passed; `scripts/smp-test.sh` only exits 0 after
+  `smp: 4 of 4 CPUs online` and `SELFTEST: PASS`, so the image booted four
+  vCPUs under QEMU TCG with the runner's gcc 15 and passed the suite. Runs
+  `47794011307` and `47794780627` (`Release ISO`) are green on main pushes
+  whose `SPIRAL_VERSION` was already released: they built and boot-tested the
+  ISO and skipped the upload with the notice that `v1.1.4` is published from
+  `5c3133111eda`; the release's `updated_at` stayed `2026-12-06T12:05:33Z`.
+  Run `47794780614` (Docker image) passed.
+* `2026-12-07`, the preceding runs diagnosed why the `smp` job had never
+  passed: `smp.yml` uses `ubuntu-latest`, whose gcc 15 defaults to
+  x86-64-v3, so the kernel carried BMI2 `shlx`. QEMU's baseline `qemu64`
+  raised #UD during boot; the panic handler halted, so the step ran into its
+  180 s timeout. A local `-march=x86-64-v3` build reproduced the same fault
+  bytes (`c4 e2 f9 f7 d6`). The build now pins `-march=x86-64
+  -mtune=generic` for the kernel and user binaries, `make test` disassembles
+  both and rejects BMI/ABM/POPCNT/AVX instructions, and a panic in a
+  self-test build exits through the test-exit port instead of halting.
 * `2026-12-06`, this tree: the installer is bootable. `make test` prints
   `SELFTEST: PASS 97/97` (the installer check now covers whole-disk, dual-MBR
   and dual-GPT images). `make test-install` prints
@@ -59,9 +77,8 @@ make test-fwcfg           # the APPS_TAR host inbox
   disk.  The `install 0 yes` shell path refuses the live store disk with
   `-EBUSY` (verified through the serial console).  `make test-smp`
   rebuilds the image, so the result is not a stale-binary artefact.  The four-CPU run is KVM on the development host;
-  `.github/workflows/smp.yml` is configured to run the same target under
-  QEMU TCG; that job has not been executed here, so QEMU AP startup is not
-  claimed as verified.
+  `.github/workflows/smp.yml` runs the same target under QEMU TCG; it now
+  passes (run `47794780638`, see the 2026-12-07 entry).
 * `2026-12-05`, commit `45c6692`, GitHub Actions run `47537165871`
   (`Release ISO`): the base self-test, 802.11 self-test, IPv6/network
   self-test, hybrid ISO build, and BIOS + UEFI/OVMF boots all succeeded (the
@@ -85,6 +102,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
 | Reproducible v1.1.2 baseline | VERIFIED | CI run `47537165871`'s base step passed; the local run of the same commit printed `SELFTEST: PASS 87/87` (80/80 at v1.1.2), ~200 ms. |
+| x86-64 baseline ISA | VERIFIED | `-march=x86-64 -mtune=generic` is pinned; `make test` rejects BMI/ABM/POPCNT/AVX in `kernel64.elf` and `/bin/hello`; run `47794780638` booted four vCPUs on QEMU's baseline `qemu64`. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
@@ -310,7 +328,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Crash recovery / diagnostics | TESTED (subset) | process faults, stack canaries, restartable sections. |
 | Physical hardware validation programme | BLOCKED | No physical x86-64 machine, USB stick, radio or audio device is available to this environment. Automated KVM/QEMU runs exist and [HARDWARE-VALIDATION.md](HARDWARE-VALIDATION.md) gives the record fields and boot/USB/network/graphics procedure; no physical result is claimed. |
 | BIOS and UEFI CI | VERIFIED | Run `47537165871` builds the hybrid ISO and boots it under BIOS and UEFI/OVMF. |
-| Multiple memory sizes / SMP VMs | TESTED | `make test-smp` boots 4 vCPUs (`SMP_CPUS` overrides); a 2-vCPU run also passes. Memory sizes in `docs/BASELINE.md`. |
+| Multiple memory sizes / SMP VMs | VERIFIED | Run `47794780638` booted 4 vCPUs (`SMP_CPUS` overrides) under QEMU TCG and passed; spiral-vm/KVM also passes, and a 2-vCPU run passes. Memory sizes in `docs/BASELINE.md`. |
 | Sanitizers / static analysis | IN PROGRESS | host DOM test has an ASAN build; the kernel is not sanitised. |
 | Negative/fault-injection/concurrency suites | IN PROGRESS | Invalid-pointer and RWX tests; no fault injection. |
 

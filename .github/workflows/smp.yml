@@ -8,6 +8,9 @@ on:
 
 jobs:
   smp:
+    # ubuntu-latest on purpose: it caught gcc 15 defaulting to x86-64-v3, which
+    # put BMI2 (shlx) in the kernel and faulted on QEMU's baseline qemu64 CPU.
+    # The build pins -march=x86-64 and make test rejects non-baseline code.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

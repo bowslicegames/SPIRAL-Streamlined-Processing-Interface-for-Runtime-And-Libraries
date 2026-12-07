@@ -49,7 +49,7 @@ echo "checking for non-baseline instructions..."
 disasm=$( { objdump -d "$BUILD_DIR/kernel64.elf";
             objdump -d "$BUILD_DIR/root/bin/hello"; } 2>/dev/null )
 isa_bad=$(printf '%s\n' "$disasm" |
-          grep -oE '\\b(shlx|shrx|sarx|bzhi|pdep|pext|andn|mulx|rorx|blsi|blsr|blsmsk|tzcnt|lzcnt|popcnt|vzeroupper|vzeroall)\\b' |
+          grep -oE '\\b(bextr|shlx|shrx|sarx|bzhi|pdep|pext|andn|mulx|rorx|blsi|blsr|blsmsk|tzcnt|lzcnt|popcnt|vzeroupper|vzeroall|v(mov|add|sub|mul|div|xor|and|or|shuf|perm|broadcast|insert|extract|cvt|min|max|test|padd|psub|pxor|pand|por|pcmpeq|pcmpgt|unpck|fmadd|fmsub)[a-z0-9]*)\\b' |
           sort -u | tr '\n' ' ')
 if [ -n "$isa_bad" ]; then
     echo "FAIL: image uses instructions outside the x86-64 baseline: $isa_bad" >&2

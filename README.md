@@ -266,7 +266,9 @@ usable (for example a CI runner without nested virtualization), `make test` and
 `make test-wifi` fall back to QEMU automatically; `SPIRAL_MACHINE=qemu` forces
 that path, and `SPIRAL_MACHINE=spiral-vm` forces KVM.
 No cross-compiler is needed: stage 1 is built with `-m32`, the kernel with the
-host's `-m64`.
+host's `-m64`. The build pins `-march=x86-64 -mtune=generic` for the kernel and
+the user binaries, and `make test` rejects BMI/ABM/POPCNT/AVX instructions, so
+a newer host compiler cannot silently raise the CPU the image needs.
 
 ```sh
 make            # build build/spiral.elf
