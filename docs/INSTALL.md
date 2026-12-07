@@ -64,7 +64,7 @@ Stage 2 prints a five-second menu on the screen and on COM1 at 115200 8N1:
 ```
 Spiral boot menu
 
-Spiral OS 1.1.4
+Spiral OS 1.1.5
   1) Boot the installed Spiral OS
   2) Previous bootloader (the disk's old MBR)
 

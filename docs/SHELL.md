@@ -5,7 +5,7 @@
 small, documented, and enforced.
 
 ```
-conch 1.1.4 - type help for builtins, compat for the compatibility matrix
+conch 1.1.5 - type help for builtins, compat for the compatibility matrix
 
 conch:/
 ```

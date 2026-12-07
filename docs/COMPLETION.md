@@ -368,7 +368,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 | Security documentation | IN PROGRESS | This file and `docs/IMPROVEMENTS.md` record limits; no threat model page yet. |
 | Reproducible builds and checksums | VERIFIED | static toolchain build, `SHA256SUMS` in the release workflow. |
 | Release gated on passing tests | VERIFIED | `Release ISO` runs the suites before publishing. |
-| Current release | v1.1.4 | The bootable installer and dual boot are 1.1.4; [RELEASE-1.1.4.md](RELEASE-1.1.4.md) records what changed. 1.1.3 (networking policy, AP work queue, the first installer) is published. |
+| Current release | v1.1.5 | Desktop window resizing, moving and snapping, and a Settings window with a manual touchscreen switch, are 1.1.5; [RELEASE-1.1.5.md](RELEASE-1.1.5.md) records what changed. 1.1.4 (the bootable installer and dual boot) and 1.1.3 (networking policy, AP work queue) are published. |
 
 ## 15. Audits
 
