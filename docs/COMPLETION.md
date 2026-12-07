@@ -28,6 +28,11 @@ make test-fwcfg           # the APPS_TAR host inbox
 
 ## Recorded evidence
 
+* `2026-12-07`, commit `69f25b7`: all three branch checks are green (runs
+  `47802696259` `smp`, `47802696285` `Release ISO`, `47802696391` Docker).
+  The gate skips the PE/Mach-O fixtures by magic, fails on an unreadable ELF
+  or when given no inputs, and knows the KEYLOCKER encoders; the parked-tag
+  notice distinguishes a draft release.
 * `2026-12-07`, commit `a815780`: all three branch checks are green (runs
   `47800856155` `smp`, `47800856300` `Release ISO`, `47800856260` Docker).
   The fault annotation takes the panic dump's `rip=` from the ANSI-stripped
@@ -124,7 +129,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
 | Reproducible v1.1.2 baseline | VERIFIED | CI run `47537165871`'s base step passed; the local run of the same commit printed `SELFTEST: PASS 87/87` (80/80 at v1.1.2), ~200 ms. |
-| x86-64 baseline ISA | VERIFIED | `-march=x86-64 -mtune=generic` is pinned; `scripts/check-isa.sh` rejects known non-baseline families (BMI/ABM/POPCNT/MOVBE/AVX/AMX ...) in `kernel64.elf` and every user binary; runs `47794780638`, `47797648343` and `47800856155` booted four vCPUs on QEMU's baseline `qemu64`. |
+| x86-64 baseline ISA | VERIFIED | `-march=x86-64 -mtune=generic` is pinned; `scripts/check-isa.sh` rejects known non-baseline families (BMI/ABM/POPCNT/MOVBE/AVX/AMX ...) in `kernel64.elf` and every user binary; runs `47794780638`, `47797648343`, `47800856155` and `47802696259` booted four vCPUs on QEMU's baseline `qemu64`. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
