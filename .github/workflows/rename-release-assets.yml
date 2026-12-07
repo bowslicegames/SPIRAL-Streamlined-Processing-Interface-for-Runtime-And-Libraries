@@ -4,15 +4,17 @@ name: Rename release assets by architecture
 # those assets (and the references in their release notes) so the x86_64
 # architecture is explicit, matching the names new releases use.
 #
-# This is a one-shot migration: it runs on a push to main, or by hand from the
-# Actions tab. It is idempotent, and it disables itself after a successful run
-# so later pushes do not repeat it. No arm64 image is produced here: Spiral
-# has no arm64 build yet.
+# This is a one-shot migration: it runs on a push to main or a migration tag,
+# or by hand from the Actions tab. It is idempotent, deletes its temporary tag
+# and disables itself after a successful run. No arm64 image is produced here:
+# Spiral has no arm64 build yet.
 
 on:
   push:
     branches:
       - main
+    tags:
+      - release-assets-migration
   workflow_dispatch:
 
 permissions:
@@ -113,6 +115,18 @@ jobs:
             fi
             echo "${tag}: ${iso} present"
           done
+
+      - name: Remove the temporary migration tag
+        # A cleanup failure does not undo the completed migration.
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method DELETE \
+            "repos/${GITHUB_REPOSITORY}/git/refs/tags/release-assets-migration" \
+            && echo "release-assets-migration tag deleted" || echo "no migration tag to delete"
 
       - name: Disable this one-shot workflow
         # A disable failure does not undo the completed migration; it only
