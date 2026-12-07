@@ -272,6 +272,7 @@ jobs:
               {
                 echo "publish=false"
                 echo "release_commit=$tagged"
+                echo "release_note=$why"
               } >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -312,7 +313,9 @@ jobs:
           iso="${{ steps.iso.outputs.iso }}"
           published="yes"
           if [ "${{ steps.release.outputs.publish }}" = "false" ]; then
-            published="skipped, ${{ steps.tag.outputs.tag }} already published from ${{ steps.release.outputs.release_commit }}"
+            note="${{ steps.release.outputs.release_note }}"
+            [ -n "$note" ] || note="${{ steps.tag.outputs.tag }} was not published"
+            published="skipped: $note"
           fi
           {
             echo "## Spiral OS ISO"

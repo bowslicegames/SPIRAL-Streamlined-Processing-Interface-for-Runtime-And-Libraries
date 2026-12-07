@@ -9,9 +9,20 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
+command -v objdump >/dev/null 2>&1 || {
+    msg="objdump is required to verify the x86-64 baseline"
+    echo "FAIL: $msg" >&2
+    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::error::%s\n' "$msg"
+    exit 1
+}
+
 status=0
 for elf in "$@"; do
-    [ -f "$elf" ] || continue
+    if [ ! -f "$elf" ]; then
+        echo "FAIL: $elf not found; cannot verify the x86-64 baseline" >&2
+        status=1
+        continue
+    fi
     mnemonics=$(objdump -d "$elf" 2>/dev/null |
                 awk -F'\t' 'NF >= 3 { split($3, a, " "); print a[1] }')
     bad=$(printf '%s\n' "$mnemonics" |
