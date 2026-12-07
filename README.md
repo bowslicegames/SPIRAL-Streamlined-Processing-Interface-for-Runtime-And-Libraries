@@ -319,6 +319,10 @@ published image:
 qemu-system-x86_64 -cdrom spiral-os-<version>-x86_64.iso -m 256M
 ```
 
+Release assets name their architecture: this x86_64 build is
+`spiral-os-<version>-x86_64.iso`. The v1.1.0-v1.1.5 assets were renamed to
+that form; earlier releases keep their original names.
+
 ### Container image
 
 The `Dockerfile` packages the same toolchain and a prebuilt ISO, published to
