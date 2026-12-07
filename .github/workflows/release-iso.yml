@@ -263,8 +263,11 @@ jobs:
               # ISO that must not replace the published one.  Skipping is the
               # safe outcome, and failing here would redden every later commit
               # on main until the next version bump for no safety benefit.
-              if gh release view "$tag" >/dev/null 2>&1; then
+              state=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+              if [ "$state" = "false" ]; then
                 why="$tag is already published from $tagged; this run tested the ISO and left that release unchanged"
+              elif [ "$state" = "true" ]; then
+                why="tag $tag points at $tagged and its release is still a draft; this run tested the ISO and published nothing under that tag"
               else
                 why="tag $tag points at $tagged and no release could be confirmed for it; this run tested the ISO and published nothing under that tag"
               fi

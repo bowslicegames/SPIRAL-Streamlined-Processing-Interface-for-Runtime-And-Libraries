@@ -106,7 +106,7 @@ if grep -q "SELFTEST: PASS" <<<"$plain"; then
     exit 0
 fi
 
-echo "selftest: FAIL (machine status $status)" >&2
+echo "selftest: FAIL (runner status $status)" >&2
 echo "---------------- kernel output ----------------" >&2
 echo "$plain" >&2
 exit 1

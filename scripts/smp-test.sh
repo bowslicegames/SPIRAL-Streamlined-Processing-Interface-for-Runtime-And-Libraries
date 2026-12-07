@@ -82,8 +82,8 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
             "$(addr2line -f -e "$BUILD_DIR/kernel64.elf" "0x$rip" 2>/dev/null | tr '\n' ' ')"
     fi
     # The tail is where a hang or a panic is; 4000 bytes keeps it in one note.
-    log_escaped=$(tail -c 4000 "$LOG" 2>/dev/null |
-                  sed -e 's/%/%25/g' -e 's/\r//g' |
+    log_escaped=$(printf '%s\n' "$plain" | tail -c 4000 |
+                  sed -e 's/%/%25/g' |
                   awk '{ printf "%s%%0A", $0 }')
     printf '::error::smp: kernel log: %s\n' "$log_escaped"
     printf '%s\n' "$plain" | grep -av '^[[:space:]]*$' | tail -n 3 |
