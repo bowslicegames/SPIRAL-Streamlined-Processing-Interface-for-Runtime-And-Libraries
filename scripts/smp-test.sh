@@ -19,7 +19,7 @@ fi
 # This job runs on the newest runner, which is where a compiler target
 # default can introduce non-baseline code; gate the image that will boot.
 echo "checking for non-baseline instructions..."
-scripts/check-isa.sh "$BUILD_DIR/kernel64.elf" "$BUILD_DIR/root/bin/hello" || {
+scripts/check-isa.sh "$BUILD_DIR/kernel64.elf" "$BUILD_DIR"/root/bin/* || {
     echo "FAIL: the image is not baseline x86-64" >&2
     exit 1
 }
@@ -62,7 +62,7 @@ if grep -q "smp: $CPUS of $CPUS CPUs online" <<<"$plain" &&
     exit 0
 fi
 
-echo "smp: FAIL (machine status $status)" >&2
+echo "smp: FAIL (runner status $status)" >&2
 echo "---------------- kernel output ----------------" >&2
 echo "$plain" >&2
 
@@ -71,10 +71,12 @@ echo "$plain" >&2
 # status, the compiler, the RIP resolved against the image that actually ran,
 # and the tail of the kernel log; %0A is the workflow-command newline.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-    printf '::error::smp: FAIL (qemu status %s; wanted "smp: %s of %s CPUs online" and "SELFTEST: PASS"; log %s bytes)\n' \
+    printf '::error::smp: FAIL (runner status %s; wanted "smp: %s of %s CPUs online" and "SELFTEST: PASS"; log %s bytes)\n' \
         "$status" "$CPUS" "$CPUS" "$(wc -c < "$LOG" 2>/dev/null || echo 0)"
     printf '::error::smp: gcc %s\n' "$(gcc -dumpversion 2>/dev/null || echo unknown)"
-    rip=$(sed -n 's/.*rip=\([0-9a-fA-F]\{16\}\).*/\1/p' "$LOG" 2>/dev/null | head -n 1)
+    # A process kill also prints "at rip="; only the panic dump starts with
+    # two spaces and "rip=", and the last dump is the one that halted.
+    rip=$(printf '%s\n' "$plain" | sed -n 's/^  rip=\([0-9a-fA-F]\{16\}\).*/\1/p' | tail -n 1)
     if [ -n "$rip" ]; then
         printf '::error::smp: fault at 0x%s -> %s\n' "$rip" \
             "$(addr2line -f -e "$BUILD_DIR/kernel64.elf" "0x$rip" 2>/dev/null | tr '\n' ' ')"

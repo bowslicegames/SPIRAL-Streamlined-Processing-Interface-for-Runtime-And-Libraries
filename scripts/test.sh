@@ -46,7 +46,7 @@ echo "stack canaries: $kernel_canaries kernel call sites, $user_canaries in /bin
 # carries an instruction the baseline lacks (a gcc 15 default once put BMI2
 # into the kernel and it raised #UD on a baseline QEMU CPU).
 echo "checking for non-baseline instructions..."
-scripts/check-isa.sh "$BUILD_DIR/kernel64.elf" "$BUILD_DIR/root/bin/hello" ||
+scripts/check-isa.sh "$BUILD_DIR/kernel64.elf" "$BUILD_DIR"/root/bin/* ||
     exit 1
 echo "baseline x86-64 instructions only"
 

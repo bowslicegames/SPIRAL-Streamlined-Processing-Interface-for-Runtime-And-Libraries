@@ -52,8 +52,9 @@ Then either the self-test (`SPIRAL_SELFTEST`) or the `conch` prompt.
 
 The kernel and user binaries are compiled with `-march=x86-64 -mtune=generic`,
 independent of the host CPU, and `scripts/check-isa.sh` (run by `make test` and
-`make test-smp`) disassembles `kernel64.elf` and `/bin/hello` and rejects
-instructions outside it (BMI, ABM, POPCNT, MOVBE, AVX, ...). `rdrand` and
+`make test-smp`) disassembles `kernel64.elf` and every user binary and rejects
+the known non-baseline families a higher `-march` can introduce (BMI, ABM,
+POPCNT, MOVBE, AVX, AMX, ...). It is a denylist, not a proof; `rdrand` and
 `rdseed` are allowed because `arch.c` probes CPUID before using either. This
 is part of the compatibility claim, not a tuning choice: a gcc that defaults
 to x86-64-v3 must not silently produce an image that raises #UD on a baseline

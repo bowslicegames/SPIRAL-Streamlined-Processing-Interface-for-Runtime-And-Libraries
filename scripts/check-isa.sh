@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Refuse an image that carries instructions outside the x86-64 baseline.
+# Refuse an image that carries a non-baseline instruction this gate knows about.
 #
 # The OS has to boot on a baseline x86-64 CPU, not only on the machine that
 # compiled it.  A gcc that defaults to x86-64-v3 silently put BMI2 in the
 # kernel and it raised #UD on QEMU's qemu64; this gate turns that into a build
-# failure instead of a field failure.  rdrand and rdseed are deliberately
-# allowed: arch.c probes CPUID before it uses either of them.
+# failure instead of a field failure.  The Makefile pins the target, and this
+# is a second line of defence: a denylist of the families a higher -march
+# level can introduce, not a proof that every byte is baseline.  rdrand and
+# rdseed are deliberately allowed: arch.c probes CPUID before using either.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,7 +29,7 @@ for elf in "$@"; do
                 awk -F'\t' 'NF >= 3 { split($3, a, " "); print a[1] }')
     bad=$(printf '%s\n' "$mnemonics" |
           grep -vE '^(verr|verw)$' |
-          grep -E '^v|^(bextr|shlx|shrx|sarx|bzhi|pdep|pext|andn|mulx|rorx|blsi|blsr|blsmsk|tzcnt|lzcnt|popcnt|movbe|crc32|adcx|adox|rdpid|clflushopt|clwb|prefetchw|xsave[a-z]*|xrstor[a-z]*|xsetbv|xgetbv|aes[a-z0-9]*|pclmul[a-z0-9]*|sha1[a-z0-9]*|sha256[a-z0-9]*)$' |
+          grep -E '^v|^(bextr|shlx|shrx|sarx|bzhi|pdep|pext|andn|mulx|rorx|blsi|blsr|blsmsk|tzcnt|lzcnt|popcnt|movbe|crc32|adcx|adox|rdpid|invpcid|clflushopt|clwb|cldemote|prefetchw|movdiri|movdir64b|enqcmd|enqcmds|serialize|umonitor|umwait|tpause|ptwrite|monitorx|mwaitx|clzero|rdpru|wbnoinvd|pconfig|hreset|wrmsrns|clui|stui|testui|senduipi|uiret|enclu|encls|enclv|xresldtrk|xsusldtrk|xsave[a-z]*|xrstor[a-z]*|xsetbv|xgetbv|aes[a-z0-9]*|pclmul[a-z0-9]*|sha1[a-z0-9]*|sha256[a-z0-9]*|gf2p8[a-z0-9]*|tile[a-z0-9]*|ldtilecfg|sttilecfg|tdp[a-z0-9]*)$' |
           sort -u | tr '\n' ' ')
     if [ -n "$bad" ]; then
         msg="non-baseline x86-64 instructions in $elf: $bad"

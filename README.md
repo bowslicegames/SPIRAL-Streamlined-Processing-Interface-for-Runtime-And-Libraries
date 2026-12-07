@@ -267,9 +267,11 @@ usable (for example a CI runner without nested virtualization), `make test` and
 that path, and `SPIRAL_MACHINE=spiral-vm` forces KVM.
 No cross-compiler is needed: stage 1 is built with `-m32`, the kernel with the
 host's `-m64`. The build pins `-march=x86-64 -mtune=generic` for the kernel and
-the user binaries, and `make test`/`make test-smp` reject instructions outside
-that baseline (BMI, ABM, POPCNT, MOVBE, AVX, ...), so a newer host compiler
-cannot silently raise the CPU the image needs.
+the user binaries, and `make test`/`make test-smp` reject the non-baseline
+families a higher `-march` can introduce (BMI, ABM, POPCNT, MOVBE, AVX, AMX,
+...) in the kernel and every user binary, so a newer host compiler cannot
+silently raise the CPU the image needs. The check is a denylist of known
+families, not a proof, but it catches what a compiler target emits.
 
 ```sh
 make            # build build/spiral.elf

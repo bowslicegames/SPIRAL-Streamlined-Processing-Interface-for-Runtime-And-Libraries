@@ -271,7 +271,6 @@ jobs:
               echo "::notice::$why"
               {
                 echo "publish=false"
-                echo "release_commit=$tagged"
                 echo "release_note=$why"
               } >> "$GITHUB_OUTPUT"
               exit 0

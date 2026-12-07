@@ -54,8 +54,9 @@ make test-fwcfg           # the APPS_TAR host inbox
   180 s timeout. A local `-march=x86-64-v3` build reproduced the same fault
   bytes (`c4 e2 f9 f7 d6`). The build now pins `-march=x86-64
   -mtune=generic` for the kernel and user binaries, `scripts/check-isa.sh`
-  (run by `make test` and `make test-smp`) disassembles both and rejects
-  instructions outside that baseline (BMI/ABM/POPCNT/MOVBE/AVX), and a panic
+  (run by `make test` and `make test-smp`) disassembles the kernel and every
+  user binary and rejects known non-baseline families (BMI/ABM/POPCNT/MOVBE/
+  AVX/AMX ...), and a panic
   in a self-test build exits through the test-exit port instead of halting.
   The Release ISO tag lookup now fails closed when `origin` cannot be read,
   and a tag parked on another commit without a release is skipped with a
@@ -116,7 +117,7 @@ make test-fwcfg           # the APPS_TAR host inbox
 |---|---|---|
 | Read README, build rules and every subsystem | VERIFIED | This tree; `docs/ARCHITECTURE.md`, `docs/IMPROVEMENTS.md`. |
 | Reproducible v1.1.2 baseline | VERIFIED | CI run `47537165871`'s base step passed; the local run of the same commit printed `SELFTEST: PASS 87/87` (80/80 at v1.1.2), ~200 ms. |
-| x86-64 baseline ISA | VERIFIED | `-march=x86-64 -mtune=generic` is pinned; `scripts/check-isa.sh` rejects instructions outside it (BMI/ABM/POPCNT/MOVBE/AVX) in `kernel64.elf` and `/bin/hello`; runs `47794780638` and `47797648343` booted four vCPUs on QEMU's baseline `qemu64`. |
+| x86-64 baseline ISA | VERIFIED | `-march=x86-64 -mtune=generic` is pinned; `scripts/check-isa.sh` rejects known non-baseline families (BMI/ABM/POPCNT/MOVBE/AVX/AMX ...) in `kernel64.elf` and every user binary; runs `47794780638` and `47797648343` booted four vCPUs on QEMU's baseline `qemu64`. |
 | Existing tests and CI inspected | VERIFIED | `scripts/test.sh`, `scripts/iso-test.sh`, `.github/workflows/release-iso.yml`. |
 | Working subsystems preserved | VERIFIED | The 80 pre-existing checks still pass; no test was removed or weakened. |
 | Placeholders identified | IN PROGRESS | Listed below as NOT STARTED / IN PROGRESS; no claim that the list is exhaustive. |
