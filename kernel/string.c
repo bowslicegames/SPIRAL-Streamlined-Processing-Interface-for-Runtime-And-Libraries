@@ -1,5 +1,6 @@
 /* Spiral kernel - freestanding string and formatted output library */
 #include "kernel.h"
+#include "platform.h"
 
 void *memset(void *dst, int c, size_t n) {
     unsigned char *d = dst;
@@ -403,6 +404,12 @@ void kpanic(const char *fmt, ...) {
     console_puts("\n\033[1;41m KERNEL PANIC \033[0m ");
     console_puts(buf);
     console_puts("\nSystem halted. Reboot to continue.\n");
+#ifdef SPIRAL_TEST_EXIT
+    /* A self-test that panics is a failed test, not a machine to leave halted:
+     * exit through the test port so the harness (and CI) fails at once with
+     * this log instead of waiting for its timeout. */
+    platform_test_exit(1);
+#endif
     arch_halt_forever();
     __builtin_unreachable();
 }

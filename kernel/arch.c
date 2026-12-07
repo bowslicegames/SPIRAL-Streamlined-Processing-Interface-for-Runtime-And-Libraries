@@ -345,12 +345,25 @@ void arch_sleep_ms(uint64_t ms) {
 /* ------------------------------------------------------------- exceptions */
 
 static void dump_regs(regs_t *r) {
+    extern char _kernel_text_start[], _kernel_text_end[], _kernel64_end[];
     kprintf("  rip=%016lx cs=%lx rflags=%016lx\n", r->rip, r->cs, r->rflags);
     kprintf("  rsp=%016lx ss=%lx vector=%lu err=%lx\n", r->rsp, r->ss, r->vector, r->err);
     kprintf("  rax=%016lx rbx=%016lx rcx=%016lx rdx=%016lx\n", r->rax, r->rbx, r->rcx, r->rdx);
     kprintf("  rsi=%016lx rdi=%016lx rbp=%016lx\n", r->rsi, r->rdi, r->rbp);
     kprintf("  r8 =%016lx r9 =%016lx r10=%016lx r11=%016lx\n", r->r8, r->r9, r->r10, r->r11);
     kprintf("  r12=%016lx r13=%016lx r14=%016lx r15=%016lx\n", r->r12, r->r13, r->r14, r->r15);
+    /* The encoding around the fault identifies the instruction even when the
+     * report comes from a build whose symbol addresses differ from ours. */
+    if (r->rip >= 16) {
+        const uint8_t *p = (const uint8_t *)(uintptr_t)(r->rip - 16);
+        kprintf("  code:");
+        for (int i = 0; i < 32; i++) kprintf(" %02x", p[i]);
+        kprintf("\n");
+    }
+    kprintf("  image: text %lx-%lx end %lx\n",
+            (unsigned long)(uintptr_t)_kernel_text_start,
+            (unsigned long)(uintptr_t)_kernel_text_end,
+            (unsigned long)(uintptr_t)_kernel64_end);
 }
 
 static void exception(regs_t *r) {

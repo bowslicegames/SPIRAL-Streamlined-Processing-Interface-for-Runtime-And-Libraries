@@ -60,12 +60,22 @@ echo "$plain" >&2
 
 # Logs of a public repository still need a GitHub sign-in; annotations do not.
 # A timeout is otherwise just "exit code 2" on the run page, so publish the
-# status and the tail (where the run stopped) as annotations.  Ten is the
-# per-step limit, which is why only the tail is sent.
+# status, the build's symbol addresses (a CI compiler can move functions) and
+# the whole short kernel log; %0A is the workflow-command newline.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
     printf '::error::smp: FAIL (machine status %s, log %s bytes)\n' \
         "$status" "$(wc -c < "$LOG" 2>/dev/null || echo 0)"
-    printf '%s\n' "$plain" | grep -av '^[[:space:]]*$' | tail -n 9 |
+    printf '::error::smp: gcc %s; %s\n' \
+        "$(gcc -dumpversion 2>/dev/null || echo unknown)" \
+        "$(nm "$BUILD_DIR/kernel64.elf" 2>/dev/null |
+           grep -E ' (T|t) (paging_protect_kernel|paging_allow_exec|smp_boot|net_status|kpanic|__stack_chk_fail)$' |
+           tr '\n' ' ')"
+    log_escaped=$(head -c 4000 "$LOG" 2>/dev/null |
+                  sed -e 's/%/%25/g' -e 's/\r//g' |
+                  awk '{ printf "%s%%0A", $0 }')
+    printf '::error::smp: kernel log: %s\n' "$log_escaped"
+    # Long logs are truncated above, so keep the tail that says how it ended.
+    printf '%s\n' "$plain" | grep -av '^[[:space:]]*$' | tail -n 5 |
         while IFS= read -r line; do
             printf '::error::%s\n' "$line"
         done
