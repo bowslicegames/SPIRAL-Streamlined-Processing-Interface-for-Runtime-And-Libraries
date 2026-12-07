@@ -4,23 +4,20 @@ name: Rename release assets by architecture
 # those assets (and the references in their release notes) so the x86_64
 # architecture is explicit, matching the names new releases use.
 #
-# This is a one-shot migration: it runs when this file lands on main, or by
-# hand from the Actions tab. It is idempotent, so running it again is safe.
-# No arm64 image is produced here: Spiral has no arm64 build yet.
-#
-# Re-running it after a transient Actions startup failure touches this file
-# again, which is what the path filter above matches.
+# This is a one-shot migration: it runs on a push to main, or by hand from the
+# Actions tab. It is idempotent, and it disables itself after a successful run
+# so later pushes do not repeat it. No arm64 image is produced here: Spiral
+# has no arm64 build yet.
 
 on:
   push:
     branches:
       - main
-    paths:
-      - .github/workflows/rename-release-assets.yml
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: rename-release-assets
@@ -116,3 +113,15 @@ jobs:
             fi
             echo "${tag}: ${iso} present"
           done
+
+      - name: Disable this one-shot workflow
+        # A disable failure does not undo the completed migration; it only
+        # means a later main push will run this idempotent job again.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method PUT \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/rename-release-assets.yml/disable"
+          echo "rename-release-assets.yml disabled"
