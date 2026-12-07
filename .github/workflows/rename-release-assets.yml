@@ -7,6 +7,9 @@ name: Rename release assets by architecture
 # This is a one-shot migration: it runs when this file lands on main, or by
 # hand from the Actions tab. It is idempotent, so running it again is safe.
 # No arm64 image is produced here: Spiral has no arm64 build yet.
+#
+# Re-running it after a transient Actions startup failure touches this file
+# again, which is what the path filter above matches.
 
 on:
   push:
