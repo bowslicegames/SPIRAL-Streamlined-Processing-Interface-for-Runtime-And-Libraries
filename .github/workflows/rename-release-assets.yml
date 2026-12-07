@@ -59,7 +59,10 @@ jobs:
             fi
 
             tmp="$(mktemp -d)"
-            gh release download "$tag" --pattern SHA256SUMS --dir "$tmp" --clobber
+            # There is no checkout step, so every gh release command needs an
+            # explicit --repo: gh cannot infer it from a git remote here.
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" \
+              --pattern SHA256SUMS --dir "$tmp" --clobber
             python3 - "$tmp/SHA256SUMS" "$old" "$new" <<'PY'
           import sys
 
@@ -75,7 +78,7 @@ jobs:
               handle.writelines(rows)
           print("".join(rows), end="")
           PY
-            gh release upload "$tag" "$tmp/SHA256SUMS" --clobber >/dev/null
+            gh release upload "$tag" "$tmp/SHA256SUMS" -R "$GITHUB_REPOSITORY" --clobber >/dev/null
 
             # Keep the release notes' usage example on the same file name.
             gh api "${api}/releases/tags/${tag}" --jq .body > "$tmp/notes.md"
@@ -88,7 +91,7 @@ jobs:
           with open(path, "w") as handle:
               handle.write(body.replace(old, new))
           PY
-            gh release edit "$tag" --notes-file "$tmp/notes.md"
+            gh release edit "$tag" -R "$GITHUB_REPOSITORY" --notes-file "$tmp/notes.md"
             rm -rf "$tmp"
 
             gh api "${api}/releases/tags/${tag}" \
