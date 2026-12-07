@@ -4,6 +4,9 @@ name: Release ISO
 #
 #   * push a tag such as v1.0.0      -> builds and publishes that release
 #   * push to main                   -> publishes the SPIRAL_VERSION in kernel.h
+#                                       the first time; later main pushes with
+#                                       the same version build and boot-test the
+#                                       ISO but keep the published release
 #   * Actions -> Release ISO -> Run workflow -> any version tag
 #
 # This file has to be on the default branch before "Run workflow" appears;
@@ -219,6 +222,7 @@ jobs:
           fi
 
       - name: Publish the GitHub release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -235,8 +239,23 @@ jobs:
             tagged="$(git ls-remote --tags origin "refs/tags/$tag^{}" 2>/dev/null | cut -f1 || true)"
             [ -n "$tagged" ] || tagged="$(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null | cut -f1 || true)"
             if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
-              echo "::error::tag $tag points at $tagged, not at $GITHUB_SHA; check out that commit or use a new tag"
-              exit 1
+              if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+                # A hand-run names one tag to publish, so a tag parked on a
+                # different commit is a mistake the caller has to correct.
+                echo "::error::tag $tag points at $tagged, not at $GITHUB_SHA; check out that commit or use a new tag"
+                exit 1
+              fi
+              # The normal state after a release: main has moved on without a
+              # version bump, and this run has already built and boot-tested an
+              # ISO that must not replace the published one.  Skipping is the
+              # safe outcome, and failing here would redden every later commit
+              # on main until the next version bump for no safety benefit.
+              echo "::notice::$tag is already published from $tagged; this run tested the ISO and left that release unchanged"
+              {
+                echo "publish=false"
+                echo "release_commit=$tagged"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
             fi
           fi
 
@@ -266,12 +285,17 @@ jobs:
 
           gh release view "$tag" --json url,assets \
             --jq '"release \(.url)", (.assets[] | "asset \(.name) (\(.size) bytes)")'
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
       - name: Job summary
         # A summary is a nicety: it must never turn a published release red.
         continue-on-error: true
         run: |
           iso="${{ steps.iso.outputs.iso }}"
+          published="yes"
+          if [ "${{ steps.release.outputs.publish }}" = "false" ]; then
+            published="skipped, ${{ steps.tag.outputs.tag }} already published from ${{ steps.release.outputs.release_commit }}"
+          fi
           {
             echo "## Spiral OS ISO"
             echo
@@ -281,4 +305,5 @@ jobs:
             echo "| ISO | \`$iso\` ($(stat -c%s "$iso") bytes) |"
             echo "| SHA-256 | \`$(cut -d' ' -f1 SHA256SUMS)\` |"
             echo "| boot test | PASS (QEMU, BIOS + UEFI, CD-ROM) |"
+            echo "| published | $published |"
           } >> "$GITHUB_STEP_SUMMARY"

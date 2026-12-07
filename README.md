@@ -295,6 +295,9 @@ base/802.11 self-tests plus the network/IPv6 test, builds the bootable ISO,
 boots it from CD-ROM in QEMU, and attaches it to a GitHub release. A push to `main` builds the version in `kernel/include/kernel.h` and
 publishes it as `spiral v<version> iso`, creating its tag if needed; bump
 `SPIRAL_VERSION` before pushing so an existing release is never overwritten.
+A later push whose version is already released still builds and boot-tests
+the ISO, but skips the upload instead of replacing the release; only a
+hand-run workflow fails when its named tag points at another commit.
 The pre-versioned rolling release is kept as `spiral v0.1.0 iso`. To boot a
 published image:
 

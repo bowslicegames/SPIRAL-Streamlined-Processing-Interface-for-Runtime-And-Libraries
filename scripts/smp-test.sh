@@ -57,4 +57,17 @@ fi
 echo "smp: FAIL (machine status $status)" >&2
 echo "---------------- kernel output ----------------" >&2
 echo "$plain" >&2
+
+# Logs of a public repository still need a GitHub sign-in; annotations do not.
+# A timeout is otherwise just "exit code 2" on the run page, so publish the
+# status and the tail (where the run stopped) as annotations.  Ten is the
+# per-step limit, which is why only the tail is sent.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    printf '::error::smp: FAIL (machine status %s, log %s bytes)\n' \
+        "$status" "$(wc -c < "$LOG" 2>/dev/null || echo 0)"
+    printf '%s\n' "$plain" | grep -av '^[[:space:]]*$' | tail -n 9 |
+        while IFS= read -r line; do
+            printf '::error::%s\n' "$line"
+        done
+fi
 exit 1
