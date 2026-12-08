@@ -326,8 +326,9 @@ Release assets name their architecture: this x86_64 build is
 `spiral-os-<version>-x86_64.iso`. The v1.1.0-v1.1.5 assets were renamed to
 that form; earlier releases keep their original names. The arm64 bring-up
 builds `build-arm64/spiral-os-<version>-arm64.img`; the `ARM64 bring-up`
-workflow uploads it as a workflow artifact, and it is deliberately not attached
-to any release (there is no placeholder arm64 asset on v1.1.x).
+workflow boots and self-tests it, then publishes it as a separate
+`arm64-v<version>` pre-release on a successful main push. It is not attached to
+the x86_64 v1.1.x releases, and there is no placeholder arm64 asset on v1.1.x.
 
 ### Container image
 

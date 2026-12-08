@@ -7,14 +7,17 @@ platform base. It is a bring-up, not a second desktop: it reaches a serial shell
 on QEMU's `virt` machine and stops at the platform boundary.
 
 The image is `build-arm64/spiral-os-<version>-arm64.img`. The `ARM64 bring-up`
-workflow builds and tests it on Ubuntu and uploads it as a workflow artifact
-when it runs; it is **not** attached to a release, and no placeholder arm64
-asset is added to the v1.1.x releases.
+workflow builds and tests it on Ubuntu; on a successful push to main it
+publishes the tested image as a separate `arm64-v<version>` pre-release. That
+tag deliberately does not start with `v`, so the x86_64 `v*` release workflow
+is not triggered. The asset is not attached to the v1.1.x releases, and no
+placeholder arm64 asset is added to them.
 
 ## Verified scope
 
 Verified locally on 2026-12-08 with GCC 13.3.1 (aarch64-none-elf) and QEMU
-8.2.2; the workflow is committed but its CI result is not claimed here:
+8.2.2. The workflow repeats this on Ubuntu with `aarch64-linux-gnu` and is the
+release gate:
 
 ```sh
 make test-arm64

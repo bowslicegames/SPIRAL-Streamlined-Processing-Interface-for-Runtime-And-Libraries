@@ -1,8 +1,10 @@
 name: ARM64 bring-up
 
 # Builds the independent aarch64 kernel and boots it on QEMU's virt machine.
-# The image is an artifact of this workflow, never a release asset: the v1.1.x
-# releases stay x86_64-only, with no placeholder arm64 image attached.
+# On a successful push to main it publishes the tested image as a separate
+# arm64-v<version> pre-release. The tag deliberately does not start with "v"
+# so the x86_64 Release ISO job (on tags v*) is not triggered, and the v1.1.x
+# releases stay x86_64-only with no placeholder arm64 image attached.
 
 on:
   push:
@@ -57,7 +59,7 @@ jobs:
         run: scripts/arm64-test.sh
 
       - name: Checksum the image
-        run: sha256sum build-arm64/spiral-os-*-arm64.img | tee build-arm64/SHA256SUMS
+        run: (cd build-arm64 && sha256sum spiral-os-*-arm64.img) | tee build-arm64/SHA256SUMS
 
       - name: Upload the image as a workflow artifact
         uses: actions/upload-artifact@v4
@@ -67,3 +69,98 @@ jobs:
             build-arm64/spiral-os-*.img
             build-arm64/SHA256SUMS
           if-no-files-found: error
+
+  publish-release:
+    name: Publish the tested arm64 pre-release
+    needs: build-and-boot
+    # A pull request must never publish, and a tag push has its own flow. Only
+    # a successful main push reaches this job.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Download the tested image
+        uses: actions/download-artifact@v4
+        with:
+          name: spiral-os-arm64
+          path: dist
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/version.h)"
+          if [ -z "$version" ]; then
+            echo "::error::could not read SPIRAL_VERSION from kernel/include/version.h"
+            exit 1
+          fi
+          tag="arm64-v${version}"
+
+          (cd dist && sha256sum spiral-os-*-arm64.img > SHA256SUMS)
+          asset="$(cd dist && ls spiral-os-*-arm64.img)"
+
+          if git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              echo "::error::$tag exists but has no release; refusing to move it"
+              exit 1
+            fi
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            names="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            if printf '%s\n' "$names" | grep -qxF "$asset" &&
+               printf '%s\n' "$names" | grep -qxF SHA256SUMS; then
+              echo "::notice::$tag already exists with both assets; leaving it unchanged"
+              exit 0
+            fi
+            echo "::warning::$tag exists without both assets; uploading the tested files"
+            gh release upload "$tag" "dist/$asset" dist/SHA256SUMS --clobber
+            exit 0
+          fi
+
+          cat > release-notes.md <<EOF
+          Spiral OS ${version} arm64 bring-up (experimental pre-release)
+
+          This is a real, boot-tested aarch64 image, not a placeholder. It is
+          the independent arm64 platform bring-up described in docs/ARM64.md,
+          not a desktop or application-compatible release.
+
+          Built from commit ${GITHUB_SHA} and boot-tested on QEMU virt by
+          ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}:
+
+          * 12-check self-test, including the timer and BRK recovery checks
+          * interactive serial console commands (version, mem, selftest)
+          * PSCI SYSTEM_OFF, with QEMU exiting 0
+
+          Boot it with:
+
+              qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 \\
+                  -m 256M -smp 1 -display none -monitor none -serial stdio \\
+                  -kernel ${asset}
+
+          What works: EL2-to-EL1 entry, PL011 console, FDT discovery, a 39-bit
+          W^X identity map, GICv2, the 100 Hz generic timer, PSCI poweroff and
+          reset, exception vectors, and the bring-up shell.
+
+          What is not here: SMP, GICv3, UEFI/ACPI, block/network/USB, filesystems,
+          user mode or an ELF loader, graphics, the desktop and application
+          compatibility. See docs/ARM64.md for the full status.
+
+          The x86_64 v1.1.x releases are unchanged; this asset is not attached
+          to them.
+          EOF
+
+          gh release create "$tag" "dist/$asset" dist/SHA256SUMS \
+            --target "$GITHUB_SHA" \
+            --title "spiral v${version} arm64 bring-up" \
+            --notes-file release-notes.md \
+            --prerelease
+
+          gh release view "$tag" --json url,assets \
+            --jq '"release \\(.url)", (.assets[] | "asset \\(.name) (\\(.size) bytes)")'
