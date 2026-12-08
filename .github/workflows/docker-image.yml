@@ -4,7 +4,7 @@ name: Publish Docker image
 # GitHub Container Registry:
 #
 #   * push to main     -> :latest, :<version>, :<major>.<minor>, :sha-<commit>
-#                         (version comes from SPIRAL_VERSION in kernel.h)
+#                         (version comes from SPIRAL_VERSION in version.h)
 #   * push a v* tag    -> the same tags for the version in the tag name
 #   * pull request     -> builds and smoke-tests the image, pushes nothing
 #   * Actions -> Publish Docker image -> Run workflow
@@ -48,9 +48,9 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/kernel.h)"
+            version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/version.h)"
             if [ -z "$version" ]; then
-              echo "::error::could not read SPIRAL_VERSION from kernel/include/kernel.h"
+              echo "::error::could not read SPIRAL_VERSION from kernel/include/version.h"
               exit 1
             fi
           fi
@@ -130,7 +130,7 @@ jobs:
           fi
           # The version the workflow publishes must be the version in the ISO.
           docker run --rm spiral-os:test shell -c \
-            "sed -n 's/^#define SPIRAL_VERSION \"\\([^\"]*\\)\"/\\1/p' kernel/include/kernel.h" \
+            "sed -n 's/^#define SPIRAL_VERSION \"\\([^\"]*\\)\"/\\1/p' kernel/include/version.h" \
             | grep -qx "$version"
           echo "smoke test: $iso, $size bytes, version $version"
 

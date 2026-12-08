@@ -14,7 +14,7 @@ set -eu
 
 cd /spiral
 
-version=$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/kernel.h)
+version=$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/version.h)
 [ -n "$version" ] || { echo "spiral: could not read SPIRAL_VERSION" >&2; exit 1; }
 
 name="spiral-os-${version}.iso"

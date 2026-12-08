@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Emit a real arm64 Mach-O executable header, as an iOS app binary would be.
 
-Spiral has no ARM64 execution mode, so this image exists to exercise the
+Spiral has no ARM64 application loader, so this image exists to exercise the
 *inspection* path honestly: `file`, `compat` and `app install` must classify it
 as Mach-O arm64 and say it cannot run it.  It is never entered.
 

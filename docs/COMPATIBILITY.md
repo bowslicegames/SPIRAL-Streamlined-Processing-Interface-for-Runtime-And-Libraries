@@ -17,7 +17,7 @@ Three words are used precisely here:
 | Linux | ELF64 x86_64, static | `linux-elf` | **runs** (syscall subset) |
 | Windows | PE32+ x86_64 | `windows-pe` | **runs** (Win32 subset) |
 | macOS | Mach-O 64 x86_64 | `darwin-macho` | **runs** (BSD syscall subset) |
-| iOS / iPadOS | Mach-O 64 **ARM64** | — | **inspects** (no ARM64 execution) |
+| iOS / iPadOS | Mach-O 64 **ARM64** | — | **inspects** (no ARM64 application loader) |
 | Android | APK / DEX (Dalvik) | `android-dex` | **runs** (DEX VM subset) |
 | Samsung (phones) | Android APK | `android-dex` | **runs** via the APK path |
 | Samsung (Tizen) | TPK / WGT | `tizen-container` | **inspects** |
@@ -25,6 +25,11 @@ Three words are used precisely here:
 | Fedora/RHEL/SUSE | `.rpm` | `package` | **inspects** (header) |
 | Spiral package | manifest + binary under `/apps` | `app install` | **runs** if the payload is a runnable format |
 | Generic | ZIP | `none` | **inspects** |
+
+The separate aarch64 kernel in `arm64/` is a platform bring-up (see
+[ARM64.md](ARM64.md)); it does not load or execute any of the application
+formats below. "No ARM64 execution" in this document means no ARM64
+**application** execution, not that Spiral cannot run on an ARM64 CPU.
 
 ## Linux
 
@@ -77,7 +82,8 @@ absent.
 No raw sockets,
 `sendmsg`/`recvmsg` scatter-gather or `socketpair`.
 
-**Not supported:** 32-bit ELF, ARM64 ELF, shared libraries, user threads,
+**Not supported:** 32-bit ELF, ARM64 ELF (the arm64 bring-up has no user mode),
+shared libraries, user threads,
 signals with handlers, `io_uring`, `epoll`, `poll`/`select`, non-blocking
 sockets, IPv6 TCP/DHCPv6/upstream routing, raw sockets and TLS.
 
@@ -122,9 +128,10 @@ signing, ARM64, universal ("fat") binaries beyond classification.
 ## iOS and iPadOS
 
 iOS and iPadOS application binaries are **ARM64** Mach-O images that depend on
-UIKit, dyld and the platform security model. Spiral has no ARM64 execution
-mode, no iOS frameworks and no code-signing support, so they are **inspected
-and classified, not run**. Saying otherwise would be false.
+UIKit, dyld and the platform security model. Spiral now runs a small aarch64
+kernel on QEMU virt (see [ARM64.md](ARM64.md)), but it has no ARM64 application
+loader, no iOS frameworks and no code-signing support, so app binaries are
+**inspected and classified, not run**. Saying otherwise would be false.
 
 What does work: an x86_64 Mach-O built against the BSD syscall subset runs
 through the Darwin personality (the same path as macOS). An ARM64 iOS binary
@@ -213,7 +220,7 @@ one would produce a binary that could not run.
 |---|---|
 | `chrome`, `firefox`, `photoshop.exe` | rejected: needs DLLs, a GUI stack and TLS |
 | a dynamically linked Linux binary | rejected: no dynamic linker |
-| `app.ipa` / an ARM64 iOS app | inspected: no ARM64 mode, no UIKit |
+| `app.ipa` / an ARM64 iOS app | inspected: no ARM64 application loader, no UIKit |
 | a Google Play APK with native libs | rejected: no JNI/native execution |
 | `apt install`, `rpm -i` | not supported: no distro package format, dependencies or dynamic linker |
 | `app install ./tool.exe` | supported if it imports only Spiral's Win32 subset |

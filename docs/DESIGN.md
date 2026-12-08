@@ -230,7 +230,8 @@ Recorded because they shaped the design:
 2. A journaling filesystem with partitions, multiple disks and fine-grained
    metadata, replacing whole-tree snapshots.
 3. ELF dynamic linking, a PE DLL loader and package dependencies.
-4. ARM64 execution mode (iOS/Android native), or an AOT/JIT bridge.
+4. An ARM64 application loader/execution mode for iOS/Android native code
+   (the separate arm64 kernel is a platform bring-up), or an AOT/JIT bridge.
 5. A JavaScript engine, full IPv6 routing and a graphics stack.
 6. A capability-based security model with verified boot.
 7. Drivers: virtio-net, physical Wi-Fi, audio, GPU and USB storage/hubs.

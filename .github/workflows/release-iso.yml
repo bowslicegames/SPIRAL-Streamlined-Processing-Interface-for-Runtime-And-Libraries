@@ -3,7 +3,7 @@ name: Release ISO
 # Builds the bootable Spiral OS ISO and attaches it to a GitHub Release.
 #
 #   * push a tag such as v1.0.0      -> builds and publishes that release
-#   * push to main                   -> publishes the SPIRAL_VERSION in kernel.h
+#   * push to main                   -> publishes the SPIRAL_VERSION in version.h
 #                                       the first time; later main pushes with
 #                                       the same version build and boot-test the
 #                                       ISO but keep the published release
@@ -89,9 +89,9 @@ jobs:
           else
             # A push to main publishes the version declared by the kernel, so a
             # release always corresponds to an explicit SPIRAL_VERSION bump.
-            version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/kernel.h)"
+            version="$(sed -n 's/^#define SPIRAL_VERSION "\([^"]*\)"/\1/p' kernel/include/version.h)"
             if [ -z "$version" ]; then
-              echo "::error::could not read SPIRAL_VERSION from kernel/include/kernel.h"
+              echo "::error::could not read SPIRAL_VERSION from kernel/include/version.h"
               exit 1
             fi
             tag="v$version"

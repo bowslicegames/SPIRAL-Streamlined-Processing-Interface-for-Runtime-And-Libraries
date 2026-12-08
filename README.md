@@ -11,7 +11,9 @@ Spiral OS is written from scratch: its own Multiboot stage 1, long-mode entry,
 GDT/TSS, IDT, interrupt controllers, page-table management, heap, ramfs, system
 call entry, process isolation, four binary personalities, a windowed desktop,
 persistent disk storage, an application registry and a shell. There is
-no Linux kernel, no Windows NT executive and no XNU underneath. The Linux ELF
+no Linux kernel, no Windows NT executive and no XNU underneath. An independent
+aarch64 bring-up lives in `arm64/` (see [docs/ARM64.md](docs/ARM64.md)) and
+shares neither the x86_64 boot path nor its application layers. The Linux ELF
 test payloads are built from `user/hello.c` and `user/fault.c`; the PE, Mach-O
 and DEX demos are synthesized by `tools/mkpe.py`, `tools/mkmacho.py` and
 `tools/mkdex.py`.
@@ -272,8 +274,9 @@ GUI tests; `make test-iso` also needs OVMF (`ovmf`). If `/dev/kvm` is not
 usable (for example a CI runner without nested virtualization), `make test` and
 `make test-wifi` fall back to QEMU automatically; `SPIRAL_MACHINE=qemu` forces
 that path, and `SPIRAL_MACHINE=spiral-vm` forces KVM.
-No cross-compiler is needed: stage 1 is built with `-m32`, the kernel with the
-host's `-m64`. The build pins `-march=x86-64 -mtune=generic` for the kernel and
+No cross-compiler is needed for the x86_64 build: stage 1 is built with `-m32`,
+the kernel with the host's `-m64`. The arm64 bring-up described below does need
+an aarch64 cross compiler and `qemu-system-aarch64`. The build pins `-march=x86-64 -mtune=generic` for the kernel and
 the user binaries, and `make test`/`make test-smp` reject the non-baseline
 families a higher `-march` can introduce (BMI, ABM, POPCNT, MOVBE, AVX, AMX,
 ...) in the kernel and every user binary, so a newer host compiler cannot
@@ -304,7 +307,7 @@ make clean
 
 Pushing a `v*` tag (or running the `Release ISO` workflow by hand) runs the
 base/802.11 self-tests plus the network/IPv6 test, builds the bootable ISO,
-boots it from CD-ROM in QEMU, and attaches it to a GitHub release. A push to `main` builds the version in `kernel/include/kernel.h` and
+boots it from CD-ROM in QEMU, and attaches it to a GitHub release. A push to `main` builds the version in `kernel/include/version.h` and
 publishes it as `spiral v<version> iso`, creating its tag if needed; bump
 `SPIRAL_VERSION` before pushing so an existing release is never overwritten.
 A later push whose version is already released still builds and boot-tests
@@ -321,7 +324,10 @@ qemu-system-x86_64 -cdrom spiral-os-<version>-x86_64.iso -m 256M
 
 Release assets name their architecture: this x86_64 build is
 `spiral-os-<version>-x86_64.iso`. The v1.1.0-v1.1.5 assets were renamed to
-that form; earlier releases keep their original names.
+that form; earlier releases keep their original names. The arm64 bring-up
+builds `build-arm64/spiral-os-<version>-arm64.img`; the `ARM64 bring-up`
+workflow uploads it as a workflow artifact, and it is deliberately not attached
+to any release (there is no placeholder arm64 asset on v1.1.x).
 
 ### Container image
 
@@ -435,6 +441,33 @@ a normal package install, so it commits the snapshot.
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## arm64 bring-up
+
+The repository also carries an experimental aarch64 kernel in `arm64/`, separate
+from the x86_64 kernel described above. It is a boot-path bring-up, not a second
+desktop: it reaches a serial shell on QEMU's `virt` machine and stops at the
+boundary of platform and application support. The full status, memory map and
+gaps are in [docs/ARM64.md](docs/ARM64.md).
+
+```sh
+make arm64        # build-arm64/spiral-os-<version>-arm64.img
+make arm64-run    # boot it on QEMU virt, serial console on stdio
+make test-arm64   # boot, run the self-tests, type commands, PSCI poweroff
+```
+
+It needs an `aarch64-none-elf-` or `aarch64-linux-gnu-` cross toolchain and
+`qemu-system-aarch64`; QEMU is pinned to `-M virt,gic-version=2` because the
+bring-up drives GICv2. The image is a raw arm64 Linux `Image`: a 64-byte header
+with `text_offset 0x80000` and a branch to `_start` at `0x40080040`.
+
+What works today: EL2-to-EL1 entry, BSS and stack setup, PL011 console, flat
+device tree discovery, a 39-bit identity MMU with kernel text R-X and rodata/
+data NX, GICv2, the ARM generic timer at 100 Hz, PSCI `SYSTEM_OFF`/
+`SYSTEM_RESET`, exception vectors with BRK recovery, and a small shell. What
+does not exist yet: SMP, GICv3, UEFI/ACPI boot, block/network/USB, filesystems,
+user mode or an ELF loader, graphics and the desktop, and any application
+compatibility. The x86_64 kernel and its personalities are unchanged.
+
 ## Compatibility, honestly
 
 [The matrix](docs/COMPATIBILITY.md) distinguishes **runs**, **runs a subset**
@@ -449,8 +482,9 @@ and **inspects**. In short:
 * **macOS** — Mach-O x86_64 programs using raw BSD syscalls run. dyld, Objective-C
   and Cocoa do not exist here.
 * **iOS / iPadOS** — ARM64 Mach-O app binaries are recognised and classified,
-  but not executed: there is no ARM64 execution mode and no UIKit. This is
-  inspection, not compatibility.
+  but not executed: the separate arm64 bring-up boots a kernel, not iOS apps,
+  and there is no ARM64 application loader or UIKit. This is inspection, not
+  compatibility.
 * **Android** — APKs with stored `classes.dex` run through the DEX VM subset
   (no JNI, no native libraries, no Android framework UI).
 * **Samsung** — Samsung phones run Android, so the APK path applies. Tizen
@@ -494,11 +528,13 @@ kernel/          the kernel and shell
   font8x8.c      public-domain 8x8 VGA glyphs
   selftest.c     in-kernel test suite
   compat.c       format identification and the compatibility matrix
+arm64/           independent aarch64 bring-up (QEMU virt, PL011, GICv2, PSCI)
 user/            freestanding Linux-ABI test programs
-tools/           spiral-vm.c, mkpe.py, mkmacho.py, mkdex.py, mkios.py, mkinitrd.py
+tools/           spiral-vm.c, mkpe.py, mkmacho.py, mkdex.py, mkios.py, mkinitrd.py,
+                 mkarm64img.py
 initrd/          files baked into the ramfs, including apps/*/app.conf
-scripts/         qemu.sh, test.sh
-docs/            architecture, compatibility, design, desktop, shell, demo transcript
+scripts/         qemu.sh, test.sh, arm64-qemu.sh, arm64-test.sh
+docs/            architecture, arm64, compatibility, design, desktop, shell, demo transcript
 ```
 
 ## Design goals
@@ -528,8 +564,9 @@ docs/            architecture, compatibility, design, desktop, shell, demo trans
 The honest gaps, in rough priority order: browser integration for the
 JavaScript engine, mounting the journalled filesystem as the system root and
 supporting multiple disks, ELF
-dynamic linking, a PE DLL loader, ARM64 execution for iOS/Android native code,
-per-CPU process scheduling (APs start, take IPIs and run queued work; processes
+dynamic linking, a PE DLL loader, an ARM64 application loader for iOS/Android
+native code (the separate arm64 kernel is a platform bring-up), per-CPU
+process scheduling (APs start, take IPIs and run queued work; processes
 still run on the bootstrap CPU), a real Wi-Fi radio driver, audio, a bootloader
 installer/OS-update path, upstream IPv6 routing and DHCPv6, a graphics stack (GPU acceleration and mode setting
 beyond Bochs VBE), and a capability-based security model. None of these are

@@ -1,7 +1,9 @@
 # Spiral OS architecture
 
-This document describes how the machine gets from a Multiboot handoff to a
-ring-3 process running a Linux, Windows, Darwin or Android binary, and back.
+This document describes how the **x86_64** machine gets from a Multiboot
+handoff to a ring-3 process running a Linux, Windows, Darwin or Android binary,
+and back. The independent aarch64 kernel is not part of this boot chain; see
+[ARM64.md](ARM64.md).
 
 ## 1. Boot chain
 
@@ -211,7 +213,9 @@ table and the current process.
   syscalls (`exit`, `read`, `write`, `close`, `chdir`, `getpid`, `getuid`,
   `geteuid`, `getgid`, `getegid`, `access`) are dispatched by
   `darwin_syscall`.
-* No Objective-C runtime, no dylibs, no Cocoa, no ARM64.
+* No Objective-C runtime, no dylibs, no Cocoa, and no ARM64 application
+  execution. (The separate arm64 kernel is a platform bring-up, not a Mach-O
+  runner; see [ARM64.md](ARM64.md).)
 
 ### Android DEX (`kernel/dex.c`)
 

@@ -12,6 +12,10 @@ LD      ?= ld
 OBJCOPY ?= objcopy
 PYTHON  ?= python3
 
+# The release version lives in one header so the x86_64 and arm64 images cannot
+# drift from the kernel they contain.
+SPIRAL_VERSION := $(shell sed -n 's/^#define SPIRAL_VERSION "\(.*\)"/\1/p' kernel/include/version.h)
+
 # The first-party machine: a small KVM loader/VMM instead of QEMU.  QEMU is
 # still used for the ISO/UEFI boot test, the e1000 NIC, AHCI/NVMe persistence
 # tests and the graphical window, which spiral-vm does not implement yet.
@@ -76,7 +80,7 @@ USER_BINS  := $(ROOT)/bin/hello $(ROOT)/bin/fault $(ROOT)/bin/kaccess $(ROOT)/bi
               $(ROOT)/bin/hello.exe $(ROOT)/bin/hello.macho $(ROOT)/apps/hello.apk \
               $(ROOT)/apps/ios-demo/hello-ios
 
-.PHONY: all boot vmm run run-disk disk gui gui-disk test test-nic test-wifi test-install test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
+.PHONY: all boot arm64 arm64-run test-arm64 vmm run run-disk disk gui gui-disk test test-nic test-wifi test-install test-storage test-restore test-net test-net-rtl test-fwcfg test-iso iso clean user initrd
 
 all: $(IMAGE)
 
@@ -255,6 +259,76 @@ $(IMAGE): $(BUILD)/boot32.o $(K64OBJ) kernel/linker32.ld
 		$(BUILD)/boot32.o $(K64OBJ)
 	@printf 'image: %s (%s bytes)\n' "$@" "$$(stat -c%s $@)"
 
+# --- arm64 bring-up ---------------------------------------------------------
+#
+# A separate, self-contained aarch64 kernel (arm64/) that boots on QEMU virt.
+# It is not the x86_64 kernel recompiled: the x86 kernel is full of port I/O,
+# descriptor tables and PC boot-chain assumptions, so the port starts with its
+# own boot path, PL011, MMU, GICv2 timer and PSCI, and grows from there.
+#
+#   make arm64        build build-arm64/spiral-os-<version>-arm64.img
+#   make arm64-run    boot it on QEMU virt with the serial console on stdio
+#   make test-arm64   build and run the boot/selftest/console checks
+
+ARM64_CROSS ?= $(shell if command -v aarch64-none-elf-gcc >/dev/null 2>&1; then \
+	echo aarch64-none-elf-; else echo aarch64-linux-gnu-; fi)
+ARM64_CC      := $(ARM64_CROSS)gcc
+ARM64_LD      := $(ARM64_CROSS)ld
+ARM64_NM      := $(ARM64_CROSS)nm
+ARM64_OBJCOPY := $(ARM64_CROSS)objcopy
+
+ARM64_BUILD := build-arm64
+ARM64_KSRCS := $(sort $(wildcard arm64/*.c))
+ARM64_OBJS  := $(patsubst arm64/%.c,$(ARM64_BUILD)/%.o,$(ARM64_KSRCS)) \
+	$(ARM64_BUILD)/boot.o $(ARM64_BUILD)/vectors.o
+ARM64_DEPS  := $(ARM64_OBJS:.o=.d)
+ARM64_ELF   := $(ARM64_BUILD)/spiral-arm64.elf
+ARM64_BIN   := $(ARM64_BUILD)/spiral-arm64.bin
+ARM64_IMAGE := $(ARM64_BUILD)/spiral-os-$(SPIRAL_VERSION)-arm64.img
+
+ARM64_CFLAGS := -std=gnu11 -O2 -g -march=armv8-a -mgeneral-regs-only \
+	-mno-outline-atomics \
+	-ffreestanding -fno-builtin -fno-pic -fno-pie \
+	-fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
+	-Wall -Wextra -Wno-unused-parameter \
+	-I arm64/include -I kernel/include -MMD -MP
+
+-include $(ARM64_DEPS)
+
+arm64: $(ARM64_IMAGE)
+
+$(ARM64_BUILD):
+	@mkdir -p $@
+
+$(ARM64_BUILD)/%.o: arm64/%.c | $(ARM64_BUILD)
+	$(ARM64_CC) $(ARM64_CFLAGS) -c $< -o $@
+
+$(ARM64_BUILD)/%.o: arm64/%.S | $(ARM64_BUILD)
+	$(ARM64_CC) $(ARM64_CFLAGS) -c $< -o $@
+
+$(ARM64_ELF): $(ARM64_OBJS) arm64/linker.ld | $(ARM64_BUILD)
+	$(ARM64_LD) -nostdlib -T arm64/linker.ld \
+		-Map=$(ARM64_BUILD)/spiral-arm64.map -o $@ $(ARM64_OBJS)
+
+$(ARM64_BIN): $(ARM64_ELF)
+	$(ARM64_OBJCOPY) -O binary $< $@
+
+$(ARM64_IMAGE): $(ARM64_BIN) $(ARM64_ELF) tools/mkarm64img.py
+	@kernel_end=$$($(ARM64_NM) $(ARM64_ELF) | awk '$$3 == "_kernel_end" { print $$1; exit }'); \
+	if [ -z "$$kernel_end" ]; then \
+		echo "mkarm64img: _kernel_end not found in $(ARM64_ELF)" >&2; \
+		exit 1; \
+	fi; \
+	image_size=$$((0x$$kernel_end - 0x40080000)); \
+	$(PYTHON) tools/mkarm64img.py --image-size $$image_size $< $@
+	@printf 'image: %s (%s bytes)\n' "$@" "$$(stat -c%s $@)"
+
+arm64-run: $(ARM64_IMAGE)
+	scripts/arm64-qemu.sh $(ARM64_IMAGE)
+
+test-arm64: arm64
+	scripts/arm64-test.sh
+
 # --- developer conveniences -------------------------------------------------
 
 # spiral-vm has no fw_cfg device, so the explicit APPS_TAR build keeps using
@@ -345,4 +419,4 @@ test-fwcfg:
 initrd: $(INITRD)
 
 clean:
-	rm -rf $(BUILD) build-test build-fwcfg
+	rm -rf $(BUILD) $(ARM64_BUILD) build-test build-fwcfg
