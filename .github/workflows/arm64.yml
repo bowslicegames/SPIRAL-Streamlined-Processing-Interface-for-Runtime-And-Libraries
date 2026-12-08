@@ -141,7 +141,7 @@ jobs:
           Boot it with:
 
               qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 \\
-                  -m 256M -smp 1 -display none -monitor none -serial stdio \\
+                  -m 256M -smp 1 -net none -display none -monitor none -serial stdio \\
                   -kernel ${asset}
 
           What works: EL2-to-EL1 entry, PL011 console, FDT discovery, a 39-bit

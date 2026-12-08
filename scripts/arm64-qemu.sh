@@ -24,6 +24,7 @@ set -- "$QEMU" \
     -cpu cortex-a53 \
     -m 256M \
     -smp 1 \
+    -net none \
     -display none \
     -monitor none \
     -serial stdio \

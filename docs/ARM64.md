@@ -68,7 +68,7 @@ CPU interface:
 
 ```sh
 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a53 -m 256M -smp 1 \
-    -display none -monitor none -serial stdio -no-reboot \
+    -net none -display none -monitor none -serial stdio -no-reboot \
     -kernel build-arm64/spiral-os-<version>-arm64.img
 ```
 
